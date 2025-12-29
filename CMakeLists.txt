@@ -87,3 +87,4 @@ if (EMULATOR)
 endif ()
 
 add_subdirectory(custom-menu)
+add_subdirectory(web-hook)

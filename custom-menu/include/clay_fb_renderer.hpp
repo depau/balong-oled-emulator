@@ -173,21 +173,30 @@ constexpr std::uint8_t clamp_channel(const float c) {
   return static_cast<std::uint8_t>(v);
 }
 
-// BGR565: 5 bits B, 6 bits G, 5 bits R
+// Despite the name, red is in the most significant bits
+constexpr std::uint16_t pack_bgr565(const std::uint8_t r, const std::uint8_t g, const std::uint8_t b) {
+  return static_cast<std::uint16_t>(((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3));
+}
+
 constexpr std::uint16_t pack_bgr565(const Clay_Color &color) {
-  const std::uint8_t r = clamp_channel(color.r);
-  const std::uint8_t g = clamp_channel(color.g);
-  const std::uint8_t b = clamp_channel(color.b);
+  return pack_bgr565(clamp_channel(color.r), clamp_channel(color.g), clamp_channel(color.b));
+}
 
-  const std::uint16_t b5 = static_cast<std::uint16_t>(b >> 3);
-  const std::uint16_t g6 = static_cast<std::uint16_t>(g >> 2);
-  const std::uint16_t r5 = static_cast<std::uint16_t>(r >> 3);
+struct Rgb8 {
+  std::uint8_t r;
+  std::uint8_t g;
+  std::uint8_t b;
+};
 
-  return static_cast<std::uint16_t>((r5 << 11) | (g6 << 5) | (b5));
+constexpr Rgb8 unpack_bgr565(const std::uint16_t color) {
+  const int r = color >> 11, g = (color >> 5) & 0x3F, b = color & 0x1F;
+  return { static_cast<std::uint8_t>((r << 3) | (r >> 2)),
+           static_cast<std::uint8_t>((g << 2) | (g >> 4)),
+           static_cast<std::uint8_t>((b << 3) | (b >> 2)) };
 }
 
 // ------------------------------------------------------------
-// CRTP base renderer
+// CRTP base renderer. The derived classes provide kWidth, kHeight, getPixel, putPixel and fillPixel.
 // ------------------------------------------------------------
 
 template<typename Derived>
@@ -197,21 +206,9 @@ protected:
   const font_registry_t &fonts;
 
   Derived &self() noexcept { return static_cast<Derived &>(*this); }
-  const Derived &self() const noexcept { return static_cast<const Derived &>(*this); }
 
 public:
-  static constexpr int width = Derived::kWidth;
-  static constexpr int height = Derived::kHeight;
-
   ClayRendererBase(std::uint16_t *fb, const font_registry_t &fonts) noexcept : fb(fb), fonts(fonts) {}
-
-  [[nodiscard]] const BitmapFont *getFont(const std::uint16_t fontId, std::uint16_t /*size*/) const noexcept {
-    if (fontId >= fonts.size()) {
-      debugf("warning: requested fontId %u out of range (max %zu)\n", fontId, fonts.size() - 1);
-      return nullptr;
-    }
-    return fonts[fontId];
-  }
 
   static constexpr uint8_t div255_round(const uint16_t x) {
     // x is in [0, 255*255]
@@ -226,298 +223,134 @@ public:
     return div255_round(x);
   }
 
-  void clearBgr565(const std::uint16_t colorBgr565) {
-    static_assert(Derived::kWidth > 0 && Derived::kHeight > 0);
-    const std::size_t n = static_cast<std::size_t>(Derived::kWidth) * static_cast<std::size_t>(Derived::kHeight);
-    const std::uint16_t v = bswap16(colorBgr565);
-    for (std::size_t i = 0; i < n; ++i) {
-      fb[i] = v;
-    }
-  }
-
-  void clearMono(const bool on) {
-    static_assert(Derived::kWidth > 0 && Derived::kHeight > 0);
-    const std::size_t bitCount = static_cast<std::size_t>(Derived::kWidth) * static_cast<std::size_t>(Derived::kHeight);
-    const std::size_t wordCount = (bitCount + 15) / 16;
-    const std::uint16_t v = bswap16(on ? 0xFFFFu : 0x0000u);
-    for (std::size_t i = 0; i < wordCount; ++i) {
-      fb[i] = v;
-    }
-  }
-
 protected:
-  void fillRect(const IntRect &r, const IntRect *clip, std::uint16_t colorBgr565, bool monoOn) {
-    const IntRect bounds{ 0, 0, Derived::kWidth, Derived::kHeight };
-    IntRect tmp;
-    if (!intersect(bounds, r, tmp))
+  void blendPixel(const int x, const int y, const std::uint16_t color, const std::uint8_t alpha) {
+    if (alpha == 0)
       return;
-    if (clip) {
-      if (!intersect(tmp, *clip, tmp))
-        return;
-    }
+    if (alpha == 255)
+      return self().putPixel(x, y, color);
 
+    const Rgb8 fg = unpack_bgr565(color);
+    const Rgb8 bg = unpack_bgr565(self().getPixel(x, y));
+    self().putPixel(
+      x, y, pack_bgr565(alphaBlend(fg.r, bg.r, alpha), alphaBlend(fg.g, bg.g, alpha), alphaBlend(fg.b, bg.b, alpha)));
+  }
+
+  void fillRect(const IntRect &r, const IntRect &clip, const std::uint16_t color) {
+    IntRect tmp;
+    if (!intersect(r, clip, tmp))
+      return;
     for (int y = tmp.y; y < tmp.y + tmp.h; ++y) {
-      for (int x = tmp.x; x < tmp.x + tmp.w; ++x) {
-        self().putPixel(x, y, colorBgr565);
-      }
+      for (int x = tmp.x; x < tmp.x + tmp.w; ++x)
+        self().fillPixel(x, y, color);
     }
   }
 
-  void strokeBorder(const IntRect &r, const IntRect *clip, const Clay_BorderRenderData &brd) {
-    const std::uint16_t color = pack_bgr565(brd.color);
-    const auto &w = brd.width;
-
-    if (w.top > 0) {
-      const IntRect top{ r.x, r.y, r.w, static_cast<int>(w.top) };
-      fillRect(top, clip, color, true);
-    }
-    if (w.bottom > 0) {
-      const IntRect bottom{ r.x, r.y + r.h - static_cast<int>(w.bottom), r.w, static_cast<int>(w.bottom) };
-      fillRect(bottom, clip, color, true);
-    }
-    if (w.left > 0) {
-      const IntRect left{ r.x, r.y, static_cast<int>(w.left), r.h };
-      fillRect(left, clip, color, true);
-    }
-    if (w.right > 0) {
-      const IntRect right{ r.x + r.w - static_cast<int>(w.right), r.y, static_cast<int>(w.right), r.h };
-      fillRect(right, clip, color, true);
-    }
+  void strokeBorder(const IntRect &r, const IntRect &clip, const Clay_BorderRenderData &border) {
+    const std::uint16_t color = pack_bgr565(border.color);
+    const int top = border.width.top, bottom = border.width.bottom, left = border.width.left, right = border.width.right;
+    fillRect({ r.x, r.y, r.w, top }, clip, color);
+    fillRect({ r.x, r.y + r.h - bottom, r.w, bottom }, clip, color);
+    fillRect({ r.x, r.y, left, r.h }, clip, color);
+    fillRect({ r.x + r.w - right, r.y, right, r.h }, clip, color);
   }
 
-  void
-  drawTextInternal(const IntRect &bb, const IntRect *clip, const BitmapFont &font, const Clay_TextRenderData &tdata) {
+  void drawText(const IntRect &bb, const IntRect &clip, const Clay_TextRenderData &tdata) {
+    if (tdata.fontId >= fonts.size()) {
+      debugf("warning: requested fontId %u out of range (max %zu)\n", tdata.fontId, fonts.size() - 1);
+      return;
+    }
+    const BitmapFont &font = *fonts[tdata.fontId];
+    const std::uint16_t color = pack_bgr565(tdata.textColor);
     std::string_view text{ tdata.stringContents.chars, static_cast<std::size_t>(tdata.stringContents.length) };
 
-    const int lineHeight = font.ascent - font.descent + font.lineGap;
-
-    const int x = bb.x;
-    const int y = bb.y + font.ascent; // baseline
-
-    std::uint16_t color = pack_bgr565(tdata.textColor);
-
-    const IntRect bounds{ 0, 0, Derived::kWidth, Derived::kHeight };
-    IntRect clipped;
-    const IntRect *effClip = nullptr;
-    if (clip) {
-      if (!intersect(bounds, *clip, clipped))
-        return;
-      effClip = &clipped;
-    } else {
-      effClip = &bounds;
-    }
-
-    int cursorX = x;
-    int cursorY = y;
+    int cursorX = bb.x;
+    int cursorY = bb.y + font.ascent; // baseline
 
     while (!text.empty()) {
       const std::uint32_t ch = next_codepoint(text);
       if (ch == '\n') {
-        cursorX = x;
-        cursorY += lineHeight;
+        cursorX = bb.x;
+        cursorY += font.ascent - font.descent + font.lineGap;
         continue;
       }
 
       const Glyph &g = font.glyph(ch);
-
-      const int gx = cursorX + g.bearingX;
-      const int gy = cursorY - g.bearingY;
-
-      if (g.width > 0 && g.height > 0) {
-        const std::uint8_t *bmpBase = font.bitmap + g.bitmapOffset;
-
-        for (int yy = 0; yy < g.height; ++yy) {
-          int py = gy + yy;
-          if (py < effClip->y || py >= effClip->y + effClip->h)
-            continue;
-          const std::uint8_t *row = bmpBase + static_cast<std::size_t>(yy) * g.width; // g.width is rowBytes for 8bpp
-
-          for (int xx = 0; xx < g.width; ++xx) {
-            int px = gx + xx;
-            if (px < effClip->x || px >= effClip->x + effClip->w)
-              continue;
-
-            std::uint8_t alpha = row[xx];
-            if (alpha == 0)
-              continue;
-
-            self().putPixel(px, py, color, alpha);
-          }
+      const IntRect glyphRect{ cursorX + g.bearingX, cursorY - g.bearingY, g.width, g.height };
+      const std::uint8_t *alpha = font.bitmap + g.bitmapOffset;
+      if (IntRect visible; intersect(glyphRect, clip, visible)) {
+        for (int y = visible.y; y < visible.y + visible.h; ++y) {
+          for (int x = visible.x; x < visible.x + visible.w; ++x)
+            blendPixel(x, y, color, alpha[(y - glyphRect.y) * g.width + (x - glyphRect.x)]);
         }
       }
-
       cursorX += g.advance;
     }
   }
 
-  void drawImageInternal(const IntRect &bb, const IntRect *clip, const Clay_ImageRenderData &idata) {
+  void drawImage(const IntRect &bb, const IntRect &clip, const Clay_ImageRenderData &idata) {
     const auto *img = static_cast<const image_descriptor_t *>(idata.imageData);
     if (!img)
       return;
     assert(img->image_format == IMAGE_FORMAT_RAW);
     assert(img->pixel_format == PIXEL_FORMAT_RGBA8888);
-    const IntRect bounds{ 0, 0, Derived::kWidth, Derived::kHeight };
-    IntRect tmp;
-    if (!intersect(bounds, bb, tmp))
+
+    IntRect visible;
+    if (!intersect({ bb.x, bb.y, std::min(bb.w, img->width), std::min(bb.h, img->height) }, clip, visible))
       return;
-    if (clip) {
-      if (!intersect(tmp, *clip, tmp))
-        return;
-    }
-
-    Clay_Color bg_premultiplied{ idata.backgroundColor.r * div255_round(idata.backgroundColor.a),
-                                 idata.backgroundColor.g * div255_round(idata.backgroundColor.a),
-                                 idata.backgroundColor.b * div255_round(idata.backgroundColor.a),
-                                 idata.backgroundColor.a };
-
-    for (int y = tmp.y; y < tmp.y + tmp.h; ++y) {
-      for (int x = tmp.x; x < tmp.x + tmp.w; ++x) {
-        const int imgX = x - bb.x;
-        const int imgY = y - bb.y;
-        if (imgX < 0 || imgX >= img->width || imgY < 0 || imgY >= img->height)
-          continue;
-        const std::size_t pixelIndex = static_cast<std::size_t>(imgY) * static_cast<std::size_t>(img->width) +
-                                       static_cast<std::size_t>(imgX);
-        const std::size_t byteOffset = pixelIndex * 4;
-        std::uint8_t r = img->data[byteOffset + 0];
-        std::uint8_t g = img->data[byteOffset + 1];
-        std::uint8_t b = img->data[byteOffset + 2];
-        std::uint8_t a = img->data[byteOffset + 3];
-
-        if (a == 0)
-          continue;
-
-        if (bg_premultiplied.a > 0 && a < 255) {
-          // Blend with background color
-          r = alphaBlend(r, static_cast<uint8_t>(bg_premultiplied.r), 255 - a);
-          g = alphaBlend(g, static_cast<uint8_t>(bg_premultiplied.g), 255 - a);
-          b = alphaBlend(b, static_cast<uint8_t>(bg_premultiplied.b), 255 - a);
-          a = a + div255_round(static_cast<uint16_t>(bg_premultiplied.a) * (255 - a));
-        }
-
-        const Clay_Color color{
-          static_cast<float>(r), static_cast<float>(g), static_cast<float>(b), static_cast<float>(a)
-        };
-        const std::uint16_t colorBgr565 = pack_bgr565(color);
-        self().putPixel(x, y, colorBgr565, a);
+    for (int y = visible.y; y < visible.y + visible.h; ++y) {
+      for (int x = visible.x; x < visible.x + visible.w; ++x) {
+        const std::uint8_t *pixel = img->data + static_cast<std::size_t>((y - bb.y) * img->width + (x - bb.x)) * 4;
+        blendPixel(x, y, pack_bgr565(pixel[0], pixel[1], pixel[2]), pixel[3]);
       }
     }
   }
 
 public:
   void render(const Clay_RenderCommandArray &cmdArray) {
-    std::vector<IntRect> scissorStack;
-    scissorStack.reserve(8);
-
-    auto currentClip = [&]() -> const IntRect * {
-      if (scissorStack.empty())
-        return nullptr;
-      return &scissorStack.back();
-    };
+    // The clip areas are always within the screen
+    std::vector<IntRect> clips{ { 0, 0, Derived::kWidth, Derived::kHeight } };
 
     for (int32_t i = 0; i < cmdArray.length; ++i) {
       const Clay_RenderCommand &cmd = cmdArray.internalArray[i];
       const IntRect bb = bbox_to_int(cmd.boundingBox);
+      const IntRect clip = clips.back();
+      render_debugf("render command: %*s type %d [%d, %d, %d, %d]\n",
+                    static_cast<int>(clips.size()) * 2 - 2,
+                    "",
+                    cmd.commandType,
+                    bb.x,
+                    bb.y,
+                    bb.w,
+                    bb.h);
 
       switch (cmd.commandType) {
-      case CLAY_RENDER_COMMAND_TYPE_NONE:
-        render_debugf("render command: %*s none\n", static_cast<int>(scissorStack.size()) * 2, "");
+      case CLAY_RENDER_COMMAND_TYPE_RECTANGLE:
+        fillRect(bb, clip, pack_bgr565(cmd.renderData.rectangle.backgroundColor));
         break;
-
-      case CLAY_RENDER_COMMAND_TYPE_RECTANGLE: {
-        render_debugf("render command: %*s rectangle[%d, %d, %d, %d] - color: #%02X%02X%02X%02X\n",
-                      static_cast<int>(scissorStack.size()) * 2,
-                      "",
-                      bb.x,
-                      bb.y,
-                      bb.w,
-                      bb.h,
-                      static_cast<uint8_t>(cmd.renderData.rectangle.backgroundColor.r),
-                      static_cast<uint8_t>(cmd.renderData.rectangle.backgroundColor.g),
-                      static_cast<uint8_t>(cmd.renderData.rectangle.backgroundColor.b),
-                      static_cast<uint8_t>(cmd.renderData.rectangle.backgroundColor.a));
-        std::uint16_t color = pack_bgr565(cmd.renderData.rectangle.backgroundColor);
-        fillRect(bb, currentClip(), color, true);
+      case CLAY_RENDER_COMMAND_TYPE_BORDER:
+        strokeBorder(bb, clip, cmd.renderData.border);
         break;
-      }
-
-      case CLAY_RENDER_COMMAND_TYPE_BORDER: {
-        render_debugf("render command: %*s border[%d, %d, %d, %d] - color: #%02X%02X%02X%02X\n",
-                      static_cast<int>(scissorStack.size()) * 2,
-                      "",
-                      bb.x,
-                      bb.y,
-                      bb.w,
-                      bb.h,
-                      static_cast<uint8_t>(cmd.renderData.border.color.r),
-                      static_cast<uint8_t>(cmd.renderData.border.color.g),
-                      static_cast<uint8_t>(cmd.renderData.border.color.b),
-                      static_cast<uint8_t>(cmd.renderData.border.color.a));
-        strokeBorder(bb, currentClip(), cmd.renderData.border);
-        break;
-      }
-
-      case CLAY_RENDER_COMMAND_TYPE_TEXT: {
-        render_debugf("render command: %*s text[%d, %d, %d, %d] - text: \"%.*s\", fontId: %d, fontSize: %d, color: "
-                      "#%02X%02X%02X%02X\n",
-                      static_cast<int>(scissorStack.size()) * 2,
-                      "",
-                      bb.x,
-                      bb.y,
-                      bb.w,
-                      bb.h,
+      case CLAY_RENDER_COMMAND_TYPE_TEXT:
+        render_debugf("  text: \"%.*s\"\n",
                       static_cast<int>(cmd.renderData.text.stringContents.length),
-                      cmd.renderData.text.stringContents.chars,
-                      cmd.renderData.text.fontId,
-                      cmd.renderData.text.fontSize,
-                      static_cast<uint8_t>(cmd.renderData.text.textColor.r),
-                      static_cast<uint8_t>(cmd.renderData.text.textColor.g),
-                      static_cast<uint8_t>(cmd.renderData.text.textColor.b),
-                      static_cast<uint8_t>(cmd.renderData.text.textColor.a));
-        const auto &t = cmd.renderData.text;
-        const BitmapFont *font = getFont(t.fontId, t.fontSize);
-        if (!font)
-          break;
-        drawTextInternal(bb, currentClip(), *font, t);
+                      cmd.renderData.text.stringContents.chars);
+        drawText(bb, clip, cmd.renderData.text);
         break;
-      }
-
       case CLAY_RENDER_COMMAND_TYPE_IMAGE:
-        render_debugf("render command: %*s image\n", static_cast<int>(scissorStack.size()) * 2, "");
-        drawImageInternal(bb, currentClip(), cmd.renderData.image);
+        drawImage(bb, clip, cmd.renderData.image);
         break;
-
       case CLAY_RENDER_COMMAND_TYPE_SCISSOR_START: {
-        render_debugf("render command: %*s scissorStart[%d, %d, %d, %d]\n",
-                      static_cast<int>(scissorStack.size()) * 2,
-                      "",
-                      bb.x,
-                      bb.y,
-                      bb.w,
-                      bb.h);
-        IntRect newClip = bb;
-        if (!scissorStack.empty()) {
-          IntRect merged;
-          if (!intersect(scissorStack.back(), newClip, merged)) {
-            scissorStack.push_back(IntRect{ 0, 0, 0, 0 });
-          } else {
-            scissorStack.push_back(merged);
-          }
-        } else {
-          scissorStack.push_back(newClip);
-        }
+        IntRect merged{ 0, 0, 0, 0 };
+        intersect(clip, bb, merged);
+        clips.push_back(merged);
         break;
       }
-
-      case CLAY_RENDER_COMMAND_TYPE_SCISSOR_END: {
-        if (!scissorStack.empty())
-          scissorStack.pop_back();
-        render_debugf("render command: %*s scissorEnd\n", static_cast<int>(scissorStack.size()) * 2, "");
+      case CLAY_RENDER_COMMAND_TYPE_SCISSOR_END:
+        if (clips.size() > 1)
+          clips.pop_back();
         break;
-      }
-
-      case CLAY_RENDER_COMMAND_TYPE_CUSTOM:
-        render_debugf("render command: %*s custom\n", static_cast<int>(scissorStack.size()) * 2, "");
+      default:
         break;
       }
     }
@@ -533,63 +366,15 @@ public:
   static constexpr int kWidth = 128;
   static constexpr int kHeight = 128;
 
-  using Base = ClayRendererBase<ClayBGR565Renderer>;
+  using ClayRendererBase::ClayRendererBase;
 
-  ClayBGR565Renderer(std::uint16_t *fb, const font_registry_t &fonts) noexcept : Base(fb, fonts) {}
+  std::uint16_t getPixel(const int x, const int y) const { return bswap16(fb[y * kWidth + x]); }
 
-  void putPixel(const int x, const int y, const std::uint16_t colorBgr565) const {
-    if (x < 0 || y < 0 || x >= kWidth || y >= kHeight)
-      return;
-    const int idx = y * kWidth + x;
-    fb[idx] = bswap16(colorBgr565);
-  }
+  void putPixel(const int x, const int y, const std::uint16_t color) const { fb[y * kWidth + x] = bswap16(color); }
 
-  void putPixel(const int x, const int y, const std::uint16_t fgColor, std::uint8_t alpha) const {
-    if (alpha == 0)
-      return;
-    if (alpha == 255) {
-      putPixel(x, y, fgColor);
-      return;
-    }
+  void fillPixel(const int x, const int y, const std::uint16_t color) const { putPixel(x, y, color); }
 
-    const std::uint16_t bgColor = getPixel(x, y);
-
-    // Unpack foreground color (BGR565 to 8-bit RGB)
-    const std::uint8_t f_r_5 = (fgColor >> 11) & 0x1F;
-    const std::uint8_t f_g_6 = (fgColor >> 5) & 0x3F;
-    const std::uint8_t f_b_5 = (fgColor >> 0) & 0x1F;
-
-    const std::uint8_t f_r = (f_r_5 << 3) | (f_r_5 >> 2); // 5-bit to 8-bit
-    const std::uint8_t f_g = (f_g_6 << 2) | (f_g_6 >> 4); // 6-bit to 8-bit
-    const std::uint8_t f_b = (f_b_5 << 3) | (f_b_5 >> 2); // 5-bit to 8-bit
-
-    // Unpack background color (BGR565 to 8-bit RGB)
-    const std::uint8_t b_r_5 = (bgColor >> 11) & 0x1F;
-    const std::uint8_t b_g_6 = (bgColor >> 5) & 0x3F;
-    const std::uint8_t b_b_5 = (bgColor >> 0) & 0x1F;
-
-    const std::uint8_t b_r = (b_r_5 << 3) | (b_r_5 >> 2);
-    const std::uint8_t b_g = (b_g_6 << 2) | (b_g_6 >> 4);
-    const std::uint8_t b_b = (b_b_5 << 3) | (b_b_5 >> 2);
-
-    // Blend channels
-    const std::uint8_t out_r = alphaBlend(f_r, b_r, alpha);
-    const std::uint8_t out_g = alphaBlend(f_g, b_g, alpha);
-    const std::uint8_t out_b = alphaBlend(f_b, b_b, alpha);
-
-    // Pack back to BGR565
-    const std::uint16_t outColor = ((out_r >> 3) << 11) | ((out_g >> 2) << 5) | (out_b >> 3);
-    putPixel(x, y, outColor);
-  }
-
-  std::uint16_t getPixel(const int x, const int y) const {
-    if (x < 0 || y < 0 || x >= kWidth || y >= kHeight)
-      return 0; // Or some default transparent color
-    const int idx = y * kWidth + x;
-    return bswap16(fb[idx]);
-  }
-
-  void clear(const Clay_Color &c) { clearBgr565(pack_bgr565(c)); }
+  void clear() const { std::fill_n(fb, kWidth * kHeight, 0); }
 };
 
 // ------------------------------------------------------------
@@ -597,86 +382,39 @@ public:
 // ------------------------------------------------------------
 
 class ClayBW1Renderer : public ClayRendererBase<ClayBW1Renderer> {
-public:
-  static constexpr int kWidth = 128;
-  static constexpr int kHeight = 64;
-
-  using Base = ClayRendererBase<ClayBW1Renderer>;
-
-  ClayBW1Renderer(std::uint16_t *fb, const font_registry_t &fonts) noexcept : Base(fb, fonts) {}
-
-  bool getPixel(const int x, const int y) const {
-    if (x < 0 || y < 0 || x >= kWidth || y >= kHeight)
-      return false;
-
-    const int pixelIndex = y * kWidth + x;
-    const int wordIndex = pixelIndex / 16;
-    const int bitIndex = 15 - (pixelIndex % 16);
-
-    const std::uint16_t word = bswap16(fb[wordIndex]);
-    return (word >> bitIndex) & 1u;
+  static constexpr float luminance(const std::uint16_t color) {
+    const auto [r, g, b] = unpack_bgr565(color);
+    return (0.2126f * r + 0.7152f * g + 0.0722f * b) / 255.0f;
   }
 
-  void putPixel(const int x, const int y, const std::uint16_t colorBgr565) const {
-    if (x < 0 || y < 0 || x >= kWidth || y >= kHeight)
-      return;
-
-    // Convert color to luminance to decide on/off
-    const std::uint8_t b5 = static_cast<std::uint8_t>((colorBgr565 >> 11) & 0x1F);
-    const std::uint8_t g6 = static_cast<std::uint8_t>((colorBgr565 >> 5) & 0x3F);
-    const std::uint8_t r5 = static_cast<std::uint8_t>(colorBgr565 & 0x1F);
-    const std::uint8_t br = static_cast<std::uint8_t>(b5 << 3);
-    const std::uint8_t gr = static_cast<std::uint8_t>(g6 << 2);
-    const std::uint8_t rr = static_cast<std::uint8_t>(r5 << 3);
-    const float lum = 0.2126f * rr + 0.7152f * gr + 0.0722f * br;
-    const bool on = lum > 255.0f * BW_LUMINANCE_THRESHOLD;
-
-    const int pixelIndex = y * kWidth + x;
-    const int wordIndex = pixelIndex / 16;
-    const int bitIndex = 15 - (pixelIndex % 16);
-
-    std::uint16_t word = bswap16(fb[wordIndex]);
-    const std::uint16_t mask = static_cast<std::uint16_t>(1u << bitIndex);
+  void setPixel(const int x, const int y, const bool on) const {
+    std::uint16_t &word = fb[(y * kWidth + x) / 16];
+    const std::uint16_t mask = bswap16(static_cast<std::uint16_t>(0x8000u >> (x % 16)));
     if (on)
       word |= mask;
     else
       word &= static_cast<std::uint16_t>(~mask);
-    fb[wordIndex] = bswap16(word);
   }
 
-  void putPixel(const int x, const int y, const std::uint16_t fgColor, std::uint8_t alpha) const {
-    if (alpha == 0)
-      return;
-    if (alpha == 255) {
-      putPixel(x, y, fgColor);
-      return;
-    }
+public:
+  static constexpr int kWidth = 128;
+  static constexpr int kHeight = 64;
 
-    bool bgIsOn = getPixel(x, y);
+  using ClayRendererBase::ClayRendererBase;
 
-    // Unpack foreground color (BGR565 to 8-bit RGB)
-    const std::uint8_t f_r_5 = (fgColor >> 11) & 0x1F;
-    const std::uint8_t f_g_6 = (fgColor >> 5) & 0x3F;
-    const std::uint8_t f_b_5 = (fgColor >> 0) & 0x1F;
-
-    const std::uint8_t f_r = (f_r_5 << 3) | (f_r_5 >> 2);
-    const std::uint8_t f_g = (f_g_6 << 2) | (f_g_6 >> 4);
-    const std::uint8_t f_b = (f_b_5 << 3) | (f_b_5 >> 2);
-
-    // The background is either black (0) or white (255)
-    const std::uint8_t b_r = bgIsOn ? 255 : 0;
-    const std::uint8_t b_g = bgIsOn ? 255 : 0;
-    const std::uint8_t b_b = bgIsOn ? 255 : 0;
-
-    // Blend channels
-    const std::uint8_t out_r = alphaBlend(f_r, b_r, alpha);
-    const std::uint8_t out_g = alphaBlend(f_g, b_g, alpha);
-    const std::uint8_t out_b = alphaBlend(f_b, b_b, alpha);
-
-    // Pack back to BGR565 for luminance calculation
-    const std::uint16_t outColor = ((out_r >> 3) << 11) | ((out_g >> 2) << 5) | (out_b >> 3);
-    putPixel(x, y, outColor);
+  std::uint16_t getPixel(const int x, const int y) const {
+    return (bswap16(fb[(y * kWidth + x) / 16]) >> (15 - x % 16)) & 1u ? 0xFFFF : 0;
   }
 
-  void clear(const bool on = false) { clearMono(on); }
+  void putPixel(const int x, const int y, const std::uint16_t color) const {
+    setPixel(x, y, luminance(color) > BW_LUMINANCE_THRESHOLD);
+  }
+
+  /** Gray areas and borders are dithered, so that they can be told apart from white ones. */
+  void fillPixel(const int x, const int y, const std::uint16_t color) const {
+    const float value = luminance(color);
+    setPixel(x, y, value > 0.75f || (value > 0.25f && (x + y) % 2 == 0));
+  }
+
+  void clear() const { std::fill_n(fb, kWidth * kHeight / 16, 0); }
 };

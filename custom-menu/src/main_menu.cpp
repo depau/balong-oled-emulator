@@ -1,6 +1,3 @@
-#include <iostream>
-
-#include "apps/app_api.hpp"
 #include "display_controller.hpp"
 #include "main_menu.hpp"
 #include "symbols.h"
@@ -20,23 +17,17 @@ void main_menu_app::load_app_actions(display_controller &controller) {
     menu_screen->set_active_entry(0);
   }));
 
-  int index = 0;
-  for (const auto &kv : controller.get_apps()) {
-    const auto cur_index = index++;
-    const auto &[descriptor, _] = kv;
-    if (cur_index == 0)
-      continue; // skip main menu itself
+  for (size_t i = 1; i < controller.apps.size(); i++) {
+    const app_descriptor &descriptor = controller.apps[i].first;
     if (descriptor.on_enter == nullptr)
       continue; // skip apps without GUI
-    actions.emplace_back(std::make_unique<ui::actions::button>(descriptor.name, [&controller, cur_index] {
-      controller.set_active_app(cur_index);
-    }));
+    actions.emplace_back(
+      std::make_unique<ui::actions::button>(descriptor.name, [&controller, i] { controller.set_active_app(i); }));
   }
   debugf("registered %zu main menu actions\n", actions.size());
 }
 
 void main_menu_app::on_enter(const app_api_t controller_api) {
-  assert(controller_api != nullptr);
   auto &controller = static_cast<display_controller &>(*controller_api);
 
   load_app_actions(controller);

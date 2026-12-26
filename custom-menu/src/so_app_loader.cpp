@@ -1,9 +1,9 @@
 #include <dlfcn.h>
 #include <iostream>
-#include <ostream>
 
-#include "display_controller.hpp"
 #include "so_app_loader.hpp"
+
+DECLARE_FN_TYPE(app_register_fn_t, app_descriptor_t *, app_api_t controller_api, void **userptr);
 
 app_descriptor *load_app_shared_object(void *, app_api_t controller_api, const char *app_path, void **app_userptr) {
   void *handle = dlopen(app_path, RTLD_NOW | RTLD_LOCAL);

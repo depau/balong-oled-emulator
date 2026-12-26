@@ -1,50 +1,26 @@
 #include <cassert>
 #include <dlfcn.h>
 #include <filesystem>
+#include <iostream>
 #include <set>
-#include <mutex>
-#include <utility>
+#include <sstream>
+#include <sys/stat.h>
 
 #include "display_controller.hpp"
 #include "hooked_functions.h"
 #include "main_menu.hpp"
 #include "so_app_loader.hpp"
 
-#ifndef APP_LOOKUP_PATH
-// Where the apps are deployed on the device, regardless of the install prefix
-#define APP_LOOKUP_PATH "/app/hijack/apps/"
-#endif
-
 namespace fs = std::filesystem;
 
-// ReSharper disable once CppPassValueParameterByConstReference
-// ReSharper disable once CppParameterMayBeConstPtrOrRef
-static Clay_Dimensions clay_measure_text_impl(Clay_StringSlice text, Clay_TextElementConfig *config, void *userData) {
-  if (userData == nullptr) {
-    std::cerr << "ClayMeasureText: display_controller is null\n";
-    abort();
+Clay_Dimensions display_controller::measure_text(const Clay_StringSlice &text,
+                                                 const Clay_TextElementConfig &config) const {
+  if (config.fontId >= font_registry.size()) {
+    std::cerr << "Invalid font ID: " << config.fontId << '\n';
+    return {}; // the renderer skips it too
   }
-
-  const display_controller *ctrl = static_cast<display_controller *>(userData);
-  const font_registry_t &reg = ctrl->get_font_registry();
-  if (config->fontId >= reg.size()) {
-    std::cerr << "ClayMeasureText: invalid fontId " << config->fontId << '\n';
-    abort();
-  }
-
-  const BitmapFont *font = reg[config->fontId];
-  if (!font) {
-    std::cerr << "ClayMeasureText: font is null " << config->fontId << '\n';
-    abort();
-  }
-
-  const std::string_view sv{ text.chars, static_cast<std::string_view::size_type>(text.length) };
-  const auto [width, height] = font->measure(sv);
-  return Clay_Dimensions{ static_cast<float>(width), static_cast<float>(height) };
-}
-
-Clay_Dimensions display_controller::clay_measure_text(const Clay_StringSlice &text, Clay_TextElementConfig *config) {
-  return clay_measure_text_impl(text, config, this);
+  const auto [width, height] = font_registry[config.fontId]->measure({ text.chars, static_cast<size_t>(text.length) });
+  return { static_cast<float>(width), static_cast<float>(height) };
 }
 
 display_controller::display_controller() {
@@ -60,7 +36,11 @@ display_controller::display_controller() {
   assert(msgQex_send != nullptr && "Failed to locate osa_msgQex_send");
 
   Clay_Initialize(arena, Clay_Dimensions{ 128, 128 }, errHandler);
-  Clay_SetMeasureTextFunction(&clay_measure_text_impl, this);
+  Clay_SetMeasureTextFunction(
+    [](const Clay_StringSlice text, Clay_TextElementConfig *config, void *userptr) {
+      return static_cast<const display_controller *>(userptr)->measure_text(text, *config);
+    },
+    this);
   load_apps();
 }
 
@@ -71,24 +51,6 @@ display_controller::~display_controller() {
     if (descriptor.on_teardown)
       descriptor.on_teardown(userptr, this);
   }
-}
-
-static std::optional<fs::path> deref_symlink(fs::path p) {
-  for (int i = 0; i < 10; ++i) {
-    std::error_code ec;
-    if (!fs::is_symlink(p, ec)) {
-      return p;
-    }
-    fs::path target = fs::read_symlink(p, ec);
-    if (ec) {
-      std::cerr << "Failed to read symlink: " << p << " - " << ec.message() << std::endl;
-      return std::nullopt;
-    }
-    fs::path next_path = p.parent_path() / target;
-    p = next_path.lexically_normal();
-  }
-  std::cerr << "Too many levels of symlinks: " << p << std::endl;
-  return std::nullopt;
 }
 
 static bool app_file_sort(const fs::path &a, const fs::path &b) {
@@ -104,20 +66,18 @@ void display_controller::load_apps() {
   apps.emplace_back(*register_main_menu_app(this, &main_menu_userptr), main_menu_userptr);
 
   std::vector<fs::path> files;
-  std::set<fs::path> seen;
-  for (const auto &path : app_lookup_paths) {
+  std::set<std::pair<dev_t, ino_t>> seen; // the same file may be reachable through more than one lookup path
+  for (const auto &path : get_app_lookup_paths()) {
     std::error_code ec; // directories that can't be accessed must not prevent the menu from loading
     if (!fs::is_directory(path, ec)) {
       std::cerr << "App lookup path is not a directory: " << path << std::endl;
       continue;
     }
     for (const auto &entry : fs::directory_iterator(path, ec)) {
-      const auto realpath = deref_symlink(entry.path());
-      if (!realpath.has_value() || !fs::is_regular_file(*realpath, ec))
-        continue;
-      // The same file may be reachable through more than one lookup path
-      if (seen.insert(realpath->lexically_normal()).second)
-        files.push_back(*realpath);
+      struct stat info{};
+      if (::stat(entry.path().c_str(), &info) == 0 && S_ISREG(info.st_mode) &&
+          seen.emplace(info.st_dev, info.st_ino).second)
+        files.push_back(entry.path());
     }
   }
 
@@ -173,39 +133,28 @@ void display_controller::set_active_app(const std::optional<size_t> app_index) {
 }
 
 std::vector<std::string> display_controller::get_app_lookup_paths() {
-  std::vector<std::string> app_lookup_paths;
-  if (app_lookup_paths.empty()) {
-    if (const char *env_paths = std::getenv("CUSTOM_MENU_APP_PATH"); env_paths != nullptr) {
-      std::string paths_str(env_paths);
-      size_t start = 0;
-      size_t end = paths_str.find(':');
-      while (end != std::string::npos) {
-        app_lookup_paths.emplace_back(paths_str.substr(start, end - start));
-        start = end + 1;
-        end = paths_str.find(':', start);
-      }
-      app_lookup_paths.emplace_back(paths_str.substr(start));
-    }
-
-    app_lookup_paths.emplace_back("./apps/");
-
-    app_lookup_paths.emplace_back(APP_LOOKUP_PATH);
-#ifdef INSTALL_PREFIX
-    app_lookup_paths.emplace_back(std::string(INSTALL_PREFIX "/apps/"));
-#endif
-    app_lookup_paths.emplace_back("/online/scripts/");
+  std::vector<std::string> paths;
+  if (const char *env_paths = std::getenv("CUSTOM_MENU_APP_PATH")) {
+    std::istringstream stream(env_paths);
+    for (std::string path; std::getline(stream, path, ':');)
+      paths.push_back(path);
   }
-  return app_lookup_paths;
+  paths.emplace_back("./apps/");
+  // Where the apps are deployed on the device, regardless of the install prefix
+  paths.emplace_back("/app/hijack/apps/");
+  paths.emplace_back(INSTALL_PREFIX "/apps/");
+  paths.emplace_back("/online/scripts/");
+  return paths;
 }
 
 void display_controller::clay_render(const Clay_RenderCommandArray &cmds) {
   if (is_small_screen_mode) {
     ClayBW1Renderer renderer(secret_screen_buf, font_registry);
-    renderer.clear(false);
+    renderer.clear();
     renderer.render(cmds);
   } else {
     ClayBGR565Renderer renderer(secret_screen_buf, font_registry);
-    renderer.clear(Clay_Color{ 0, 0, 0, 255 });
+    renderer.clear();
     renderer.render(cmds);
   }
   lcd_refresh_screen(&secret_screen);
@@ -240,16 +189,10 @@ void display_controller::bump_wake_state() {
   manage_heartbeat_timer(true);
 }
 
-uint32_t (*timer_delete_ex_orig)(uint32_t) = nullptr;
-
 void display_controller::cancel_heartbeat_timer_callback(void *userptr) {
   const uint32_t timer_id = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(userptr));
   debugf("display_controller::cancel_heartbeat_timer_callback: cancelling heartbeat timer id=%u\n", timer_id);
-  if (timer_delete_ex_orig == nullptr) {
-    timer_delete_ex_orig = reinterpret_cast<uint32_t (*)(uint32_t)>(dlsym(RTLD_DEFAULT, "osa_timer_delete_ex"));
-    assert(timer_delete_ex_orig != nullptr && "Failed to locate osa_timer_delete_ex");
-  }
-  timer_delete_ex_orig(timer_id);
+  timer_delete_ex(timer_id);
 }
 
 void display_controller::heartbeat_timer_callback(void *userptr) {
@@ -273,6 +216,13 @@ void display_controller::manage_heartbeat_timer(const bool enable) {
   debugf("display_controller: heartbeat timer %s\n", enable ? "enabled" : "disabled");
 }
 
+void display_controller::redraw_active_app() {
+  if (active_app_index.has_value()) {
+    auto &[descriptor, userptr] = apps[*active_app_index];
+    descriptor.on_enter(userptr, this);
+  }
+}
+
 void display_controller::set_active(const bool active) {
   std::scoped_lock lock(ui_mutex);
   if (active == is_active)
@@ -285,20 +235,10 @@ void display_controller::set_active(const bool active) {
     set_active_app(0);
 
     bump_wake_state();
-    manage_heartbeat_timer(true);
+    // Nothing was displayed so far, since the original UI is still active
+    schedule_timer([this] { redraw_active_app(); }, 16);
   }
   is_active = active;
-
-  schedule_timer(
-    [this] {
-      if (is_active && active_app_index.has_value()) {
-        auto &[descriptor, userptr] = apps[active_app_index.value()];
-        if (descriptor.on_enter) {
-          descriptor.on_enter(userptr, this);
-        }
-      }
-    },
-    16);
 
   send_msg(UI_MENU_EXIT);
 }
@@ -320,16 +260,10 @@ void display_controller::switch_to_small_screen_mode() {
 
 void display_controller::on_keypress(const int button) {
   std::scoped_lock lock(ui_mutex);
-  if (current_wake_state == WAKE_STATE_SLEEP) {
-    bump_wake_state();
-    if (active_app_index.has_value()) {
-      if (auto &[descriptor, userptr] = apps[active_app_index.value()]; descriptor.on_enter) {
-        descriptor.on_enter(userptr, this);
-      }
-    }
-    return;
-  }
+  const bool was_sleeping = current_wake_state == WAKE_STATE_SLEEP;
   bump_wake_state();
+  if (was_sleeping)
+    return redraw_active_app(); // the first press only wakes up the display
   if (active_app_index.has_value()) {
     if (auto &[descriptor, userptr] = apps[active_app_index.value()]; descriptor.on_keypress) {
       descriptor.on_keypress(userptr, this, button);
@@ -368,91 +302,57 @@ void display_controller::on_heartbeat_timer() {
   const auto now = std::chrono::steady_clock::now();
 
   for (auto it = active_timers.begin(); it != active_timers.end();) {
-    if (it->is_marked_for_deletion()) {
-      it = active_timers.erase(it);
-      continue;
-    }
-
-    if (now >= it->get_expiration()) {
+    if (!it->cancelled && now >= it->due) {
       try {
-        (*it)();
+        it->callback();
       } catch (...) {
         std::cerr << "Exception in timer callback\n";
       }
-
-      // Check if it was marked for deletion during callback
-      if (it->is_marked_for_deletion()) {
-        it = active_timers.erase(it);
-        continue;
-      }
-
-      if (it->is_repeat()) {
-        it->set_expiration(now + std::chrono::milliseconds(it->get_interval_ms()));
-        ++it;
-      } else {
-        it = active_timers.erase(it);
-      }
-    } else {
-      ++it;
+      it->due = now + it->interval;
+      if (!it->repeat)
+        it->cancelled = true;
     }
+    it = it->cancelled ? active_timers.erase(it) : std::next(it);
   }
 
   // Handle wake state timeout
-  if (now >= next_wake_state_due) {
-    if (current_wake_state > WAKE_STATE_SLEEP) {
-      const wake_state_t old_wake_state = current_wake_state;
-      current_wake_state = static_cast<wake_state_t>(static_cast<int>(current_wake_state) - 1);
+  if (current_wake_state == WAKE_STATE_SLEEP || now < next_wake_state_due)
+    return;
 
-      wake_state_t min_wake_state = WAKE_STATE_SLEEP;
-      if (active_app_index.has_value()) {
-        auto &[descriptor, userptr] = apps[active_app_index.value()];
-        if (descriptor.get_minimum_wake_state) {
-          const wake_state_t app_min_wake_state = descriptor.get_minimum_wake_state(userptr, this);
-          if (app_min_wake_state > min_wake_state) {
-            min_wake_state = app_min_wake_state;
-          }
-        }
-      }
-      if (current_wake_state < min_wake_state)
-        current_wake_state = min_wake_state;
-
-      next_wake_state_due = now + WAKE_STATE_TIMEOUTS[current_wake_state];
-      if (old_wake_state != current_wake_state) {
-        if (current_wake_state == WAKE_STATE_SLEEP) {
-          lcd_control_operate(LED_SLEEP);
-          manage_heartbeat_timer(false);
-        } else if (current_wake_state == WAKE_STATE_DIM) {
-          lcd_control_operate(LED_DIM);
-        }
-      }
-    }
+  auto new_wake_state = static_cast<wake_state_t>(current_wake_state - 1);
+  if (active_app_index.has_value()) {
+    auto &[descriptor, userptr] = apps[*active_app_index];
+    if (descriptor.get_minimum_wake_state)
+      new_wake_state = std::max(new_wake_state, descriptor.get_minimum_wake_state(userptr, this));
   }
+
+  next_wake_state_due = now + WAKE_STATE_TIMEOUTS[new_wake_state];
+  if (std::exchange(current_wake_state, new_wake_state) == new_wake_state)
+    return;
+  lcd_control_operate(new_wake_state == WAKE_STATE_SLEEP ? LED_SLEEP
+                      : new_wake_state == WAKE_STATE_DIM ? LED_DIM
+                                                         : LED_ON);
+  if (new_wake_state == WAKE_STATE_SLEEP)
+    manage_heartbeat_timer(false);
 }
 
 uint32_t display_controller::schedule_timer(std::function<void()> &&callback, uint32_t interval_ms, bool repeat) {
   std::scoped_lock lock(ui_mutex);
 
-  uint32_t id = next_timer_id++;
-  active_timers.emplace_back(std::move(callback), id, repeat, interval_ms);
+  const uint32_t id = next_timer_id++;
+  const std::chrono::milliseconds interval(interval_ms);
+  active_timers.push_back({ id, std::move(callback), interval, repeat, std::chrono::steady_clock::now() + interval });
 
   timer_debugf("scheduled internal timer: id=%u, interval_ms=%u, repeat=%d\n", id, interval_ms, repeat);
   return id;
-}
-
-uint32_t display_controller::schedule_timer(void (*callback)(void *userptr),
-                                            const uint32_t interval_ms,
-                                            const bool repeat,
-                                            void *userptr) {
-  // Always use std::function timers so we can handle nested timer cancellations
-  return schedule_timer([userptr, callback] { callback(userptr); }, interval_ms, repeat);
 }
 
 uint32_t display_controller::cancel_timer(const uint32_t timer_id) {
   std::scoped_lock lock(ui_mutex);
 
   for (auto &timer : active_timers) {
-    if (timer.get_timer_id() == timer_id) {
-      timer.mark_for_deletion();
+    if (timer.id == timer_id) {
+      timer.cancelled = true;
       timer_debugf("canceled internal timer: id=%u\n", timer_id);
       return 0;
     }

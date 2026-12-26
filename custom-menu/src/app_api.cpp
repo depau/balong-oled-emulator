@@ -2,11 +2,11 @@
 #include "display_controller.hpp"
 
 static display_controller &get_display_controller(const app_api_t controller_api) {
-  return *reinterpret_cast<display_controller *>(controller_api);
+  return *static_cast<display_controller *>(controller_api);
 }
 
 static const display_controller &get_display_controller(const c_app_api_t controller_api) {
-  return *reinterpret_cast<const display_controller *>(controller_api);
+  return *static_cast<const display_controller *>(controller_api);
 }
 
 display_mode_t app_api_get_display_mode(const c_app_api_t controller_api) {
@@ -57,7 +57,8 @@ uint32_t app_api_schedule_timer(app_api_t controller_api,
                                 const uint32_t repeat,
                                 void (*callback)(void *userptr),
                                 void *userptr) {
-  return get_display_controller(controller_api).schedule_timer(callback, time, repeat != 0, userptr);
+  return get_display_controller(controller_api)
+    .schedule_timer([callback, userptr] { callback(userptr); }, time, repeat != 0);
 }
 
 namespace priv_api {
@@ -77,10 +78,7 @@ measure_text_result_t app_api_clay_measure_text(app_api_t controller_api,
                                                 const char *text,
                                                 const size_t length,
                                                 Clay_TextElementConfig *config) {
-  const auto [width, height] = get_display_controller(controller_api)
-                                 .clay_measure_text(Clay_StringSlice{ .length = static_cast<int32_t>(length),
-                                                                      .chars = text,
-                                                                      .baseChars = text },
-                                                    config);
+  const Clay_StringSlice slice{ .length = static_cast<int32_t>(length), .chars = text, .baseChars = text };
+  const auto [width, height] = get_display_controller(controller_api).measure_text(slice, *config);
   return { width, height };
 }

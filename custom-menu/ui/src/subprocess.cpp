@@ -1,45 +1,24 @@
 #include <cassert>
 #include <cerrno>
+#include <csignal>
 #include <fcntl.h>
-#include <signal.h>
 #include <string>
+#include <sys/syscall.h>
 #include <sys/wait.h>
+#include <thread>
 #include <unistd.h>
 #include <vector>
 
 #include "ui/subprocess.hpp"
 
-using namespace subprocess::plumbing;
+using subprocess::process;
 
-union pipe_fds {
-  int fds[2];
-  struct {
-    int read_fd = -1;
-    int write_fd = -1;
-  };
-};
-
-pid_t subprocess::plumbing::spawn(const std::vector<std::string> &argv,
-                                  int *out_stdout_fd,
-                                  int *out_stderr_fd,
-                                  int *out_stdin_fd) {
+std::optional<int> process::run(const std::vector<std::string> &argv, const bool capture_stdout) {
   assert(!argv.empty() && !argv[0].empty());
+  assert(pid <= 0 && "Process is already running");
 
-  if (out_stdout_fd != nullptr)
-    *out_stdout_fd = -1;
-  if (out_stderr_fd != nullptr)
-    *out_stderr_fd = -1;
-  if (out_stdin_fd != nullptr)
-    *out_stdin_fd = -1;
-
-  // Reads on p[0], writes on p.write_fd
-  pipe_fds p_stdout{};
-  pipe_fds p_stderr{};
-  pipe_fds p_stdin{};
-
-  int saved_errno = 0;
-
-  const bool capture_stderr = out_stderr_fd != nullptr && out_stderr_fd != out_stdout_fd;
+  captured_stdout.clear();
+  exit_code = std::nullopt;
 
   // Build argv for execvp. Allocating memory after the fork is not safe in a multi-threaded process.
   std::vector<char *> cargv;
@@ -48,267 +27,116 @@ pid_t subprocess::plumbing::spawn(const std::vector<std::string> &argv,
     cargv.push_back(const_cast<char *>(arg.c_str()));
   cargv.push_back(nullptr);
 
-  {
-    if (out_stdout_fd != nullptr) {
-      if (::pipe(p_stdout.fds) != 0) {
-        saved_errno = errno;
-        goto fail_exit;
-      }
-
-      (void) ::fcntl(p_stdout.read_fd, F_SETFD, (::fcntl(p_stdout.read_fd, F_GETFD, 0) | FD_CLOEXEC));
-      (void) ::fcntl(p_stdout.write_fd, F_SETFD, (::fcntl(p_stdout.write_fd, F_GETFD, 0) | FD_CLOEXEC));
-    }
-    if (capture_stderr) {
-      if (::pipe(p_stderr.fds) != 0) {
-        saved_errno = errno;
-        goto fail_exit;
-      }
-
-      (void) ::fcntl(p_stderr.read_fd, F_SETFD, (::fcntl(p_stderr.read_fd, F_GETFD, 0) | FD_CLOEXEC));
-      (void) ::fcntl(p_stderr.write_fd, F_SETFD, (::fcntl(p_stderr.write_fd, F_GETFD, 0) | FD_CLOEXEC));
-    }
-    if (out_stdin_fd != nullptr) {
-      if (::pipe(p_stdin.fds) != 0) {
-        saved_errno = errno;
-        goto fail_exit;
-      }
-
-      (void) ::fcntl(p_stdin.read_fd, F_SETFD, (::fcntl(p_stdin.read_fd, F_GETFD, 0) | FD_CLOEXEC));
-      (void) ::fcntl(p_stdin.write_fd, F_SETFD, (::fcntl(p_stdin.write_fd, F_GETFD, 0) | FD_CLOEXEC));
-    } else {
-      const int devnull = ::open("/dev/null", O_RDONLY | O_CLOEXEC);
-      if (devnull < 0) {
-        saved_errno = errno;
-        goto fail_exit;
-      }
-
-      p_stdin.read_fd = devnull;
-    }
-
-    const pid_t pid = ::fork();
-    if (pid < 0) {
-      // Fork failed
-      saved_errno = errno;
-      goto fail_exit;
-    }
-
-    // Child
-    if (pid == 0) {
-      // Have a separate process group, so that we can also kill the children of shell scripts
-      (void) ::setpgid(0, 0);
-
-      // stdin
-      if (::dup2(p_stdin.read_fd, STDIN_FILENO) < 0)
-        _exit(127);
-
-      // stdout
-      if (out_stdout_fd != nullptr && ::dup2(p_stdout.write_fd, STDOUT_FILENO) < 0)
-        _exit(127);
-
-      // stderr
-      if (out_stderr_fd != nullptr &&
-          ::dup2(capture_stderr ? p_stderr.write_fd : p_stdout.write_fd, STDERR_FILENO) < 0)
-        _exit(127);
-
-      // Close fds not needed in child
-      if (out_stdout_fd != nullptr)
-        for (const int fd : p_stdout.fds)
-          if (fd >= 0)
-            ::close(fd);
-      if (capture_stderr)
-        for (const int fd : p_stderr.fds)
-          if (fd >= 0)
-            ::close(fd);
-      if (out_stdin_fd != nullptr)
-        for (const int fd : p_stdin.fds)
-          if (fd >= 0)
-            ::close(fd);
-
-      // The oled process runs as an unprivileged user, but the custom menu makes sure that it can get root back.
-      // Scripts expect to be root. This has no effect in the emulator.
-      (void) !::setgid(0);
-      (void) !::setuid(0);
-
-      ::execvp(cargv[0], cargv.data());
-      _exit(127);
-    }
-
-    // Parent
-    (void) ::setpgid(pid, pid); // also here, whoever comes first
-    ::close(p_stdin.read_fd); // close read end, or /dev/null
-    if (out_stdout_fd != nullptr)
-      ::close(p_stdout.write_fd); // close write end
-    if (capture_stderr)
-      ::close(p_stderr.write_fd); // close write end
-
-    // Set nonblocking read end.
-    const int flags = ::fcntl(p_stdout.read_fd, F_GETFL, 0);
-    if (flags >= 0)
-      (void) ::fcntl(p_stdout.read_fd, F_SETFL, flags | O_NONBLOCK);
-
-    if (capture_stderr) {
-      const int err_flags = ::fcntl(p_stderr.read_fd, F_GETFL, 0);
-      if (err_flags >= 0)
-        (void) ::fcntl(p_stderr.read_fd, F_SETFL, err_flags | O_NONBLOCK);
-    }
-
-    if (out_stdout_fd != nullptr)
-      *out_stdout_fd = p_stdout.read_fd;
-    if (capture_stderr)
-      *out_stderr_fd = p_stderr.read_fd;
-    if (out_stdin_fd != nullptr)
-      *out_stdin_fd = p_stdin.write_fd;
-
-    return pid;
-  }
-
-fail_exit:
-  if (out_stdout_fd != nullptr)
-    for (const int fd : p_stdout.fds)
-      if (fd >= 0)
-        ::close(fd);
-  if (capture_stderr)
-    for (const int fd : p_stderr.fds)
-      if (fd >= 0)
-        ::close(fd);
-  for (const int fd : p_stdin.fds)
-    if (fd >= 0)
-      ::close(fd);
-  errno = saved_errno;
-  return -1;
-}
-
-int subprocess::plumbing::read_pipe_nonblocking(const int pipe_fd, std::string &out) {
-  if (pipe_fd < 0) {
-    errno = EINVAL;
-    return -1;
-  }
-
-  char buf[4096];
-  bool read_any = false;
-
-  for (;;) {
-    ssize_t n = ::read(pipe_fd, buf, sizeof(buf));
-    if (n > 0) {
-      out.append(buf, static_cast<size_t>(n));
-      read_any = true;
-      continue; // keep draining until EAGAIN or EOF
-    }
-    if (n == 0)
-      return 2; // EOF
-    if (errno == EINTR)
-      return read_any ? 1 : 0;
-    if (errno == EAGAIN || errno == EWOULDBLOCK)
-      return read_any ? 1 : 0;
-    return -1;
-  }
-}
-
-int subprocess::plumbing::poll(const pid_t pid, int *out_exit_code) {
-  if (pid <= 0 || out_exit_code == nullptr) {
-    errno = EINVAL;
-    return -1;
-  }
-
-  int status = 0;
-  pid_t r;
-  do {
-    r = ::waitpid(pid, &status, WNOHANG);
-  } while (r < 0 && errno == EINTR);
-
-  if (r == 0)
-    return 0; // still running
-  if (r < 0)
-    return -1; // error
-
-  if (WIFEXITED(status)) {
-    *out_exit_code = WEXITSTATUS(status);
-    return 1;
-  }
-  if (WIFSIGNALED(status)) {
-    *out_exit_code = 128 + WTERMSIG(status);
-    return 2;
-  }
-
-  *out_exit_code = 255;
-  return 2;
-}
-
-int subprocess::plumbing::send_signal(const pid_t pid, const int signal) {
-  if (pid <= 0) {
-    return EINVAL;
-  }
-  return (::kill(-pid, signal) == 0) ? 0 : errno;
-}
-
-subprocess::process::~process() {
-  (void) this->kill();
-}
-
-std::optional<int> subprocess::process::run(const std::vector<std::string> &argv,
-                                            const bool capture_stdout,
-                                            const bool capture_stderr,
-                                            const bool provide_stdin,
-                                            const bool stderr_to_stdout) {
-  assert(!(capture_stderr && stderr_to_stdout) && "Cannot both capture stderr and redirect stderr to stdout");
-  assert(pid <= 0 && "Process is already running");
-
-  pid = -1;
-  captured_stderr.clear();
-  captured_stdout.clear();
-  exit_code = std::nullopt;
-
-  const int child_pid = spawn(argv,
-                              capture_stdout ? &this->stdout_fd : nullptr,
-                              capture_stderr ? &this->stderr_fd : (stderr_to_stdout ? &this->stdout_fd : nullptr),
-                              provide_stdin ? &this->stdin_fd : nullptr);
-  if (child_pid < 0)
+  const int devnull = ::open("/dev/null", O_RDONLY | O_CLOEXEC);
+  if (devnull < 0)
     return errno;
+  int stdout_pipe[2] = { -1, -1 };
+  if (capture_stdout && ::pipe2(stdout_pipe, O_CLOEXEC) != 0) {
+    const int error = errno;
+    ::close(devnull);
+    return error;
+  }
 
-  pid = child_pid;
+  const pid_t child = ::fork();
+  if (child == 0) {
+    // Have a separate process group, so that we can also kill the children of shell scripts
+    (void) ::setpgid(0, 0);
+
+    if (::dup2(devnull, STDIN_FILENO) < 0 || (capture_stdout && ::dup2(stdout_pipe[1], STDOUT_FILENO) < 0))
+      _exit(127);
+
+    // The oled process runs as an unprivileged user, but the custom menu makes sure that it can get root back.
+    // Scripts expect to be root. This has no effect in the emulator.
+    (void) !::setgid(0);
+    (void) !::setuid(0);
+
+    ::execvp(cargv[0], cargv.data());
+    _exit(127);
+  }
+  const int fork_error = errno;
+
+  ::close(devnull);
+  if (capture_stdout)
+    ::close(stdout_pipe[1]);
+  if (child < 0) {
+    if (capture_stdout)
+      ::close(stdout_pipe[0]);
+    return fork_error;
+  }
+
+  (void) ::setpgid(child, child); // also here, whoever comes first
+  if (capture_stdout)
+    (void) ::fcntl(stdout_pipe[0], F_SETFL, O_NONBLOCK);
+  stdout_fd = stdout_pipe[0];
+  pid = child;
   return std::nullopt;
 }
 
-bool subprocess::process::is_alive() {
+void process::read_stdout() {
+  // Enough to empty a full pipe (64 kB), without getting stuck on a process that never stops writing
+  char buf[4096];
+  for (int i = 0; i < 16; ++i) {
+    const ssize_t n = ::read(stdout_fd, buf, sizeof(buf));
+    if (n <= 0)
+      return;
+    captured_stdout.append(buf, static_cast<size_t>(n));
+  }
+}
+
+bool process::is_alive() {
   if (pid <= 0)
     return false;
-  if (exit_code.has_value())
+
+  int status = 0;
+  pid_t result;
+  do {
+    result = ::waitpid(pid, &status, WNOHANG);
+  } while (result < 0 && errno == EINTR);
+
+  // Don't wait for EOF after the exit: background children may keep the pipe open for much longer
+  if (stdout_fd >= 0)
+    read_stdout();
+  if (result == 0)
+    return true;
+
+  if (result < 0)
+    exit_code = 255; // something else in the process has already reaped it
+  else
+    exit_code = WIFSIGNALED(status) ? 128 + WTERMSIG(status) : WEXITSTATUS(status);
+  pid = -1;
+  if (stdout_fd >= 0)
+    ::close(std::exchange(stdout_fd, -1));
+  return false;
+}
+
+bool process::send_signal(const int signal) const {
+  if (::kill(-pid, signal) == 0)
+    return true;
+  if (errno != EPERM)
     return false;
 
-  int code = 0;
-  const int res = poll(pid, &code);
-  if (res < 0) {
-    perror("subprocess::Popen::is_alive: poll failed");
-    abort(); // fatal error polling process
-  }
-  if (res == 0) {
-    // Still running, drain pipes
-    if (stdout_fd >= 0)
-      (void) read_pipe_nonblocking(stdout_fd, captured_stdout);
-    if (stderr_fd >= 0)
-      (void) read_pipe_nonblocking(stderr_fd, captured_stderr);
-    return true;
-  }
+  // The process is root, but we aren't. The raw system call only affects the current thread: use a temporary one, since
+  // going back to the unprivileged user would drop its capabilities.
+  bool sent = false;
+  std::thread([&] {
+#ifdef __NR_setresuid32
+    syscall(__NR_setresuid32, 0, 0, 0);
+#else
+    syscall(__NR_setresuid, 0, 0, 0);
+#endif
+    sent = ::kill(-pid, signal) == 0;
+  }).join();
+  return sent;
+}
 
-  // Process has exited
-  exit_code = code;
-  pid = -1;
-  // Read what's left in the pipes. Don't wait for EOF: background children may keep them open for much longer.
-  if (stdout_fd >= 0) {
-    (void) read_pipe_nonblocking(stdout_fd, captured_stdout);
-    ::close(stdout_fd);
-  }
-  if (stderr_fd >= 0) {
-    (void) read_pipe_nonblocking(stderr_fd, captured_stderr);
-    ::close(stderr_fd);
-  }
-  if (stdin_fd >= 0) {
-    ::close(stdin_fd);
-  }
+void process::terminate() {
+  if (is_alive())
+    (void) send_signal(SIGTERM);
+}
 
-  stdin_fd = -1;
-  stdout_fd = -1;
-  stderr_fd = -1;
-
-  return false;
+void process::kill() {
+  if (!is_alive() || !send_signal(SIGKILL))
+    return;
+  while (is_alive())
+    ::usleep(10 * 1000);
 }

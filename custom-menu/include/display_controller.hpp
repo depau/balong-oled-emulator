@@ -1,16 +1,17 @@
 #pragma once
 #include <algorithm>
 #include <chrono>
+#include <cstdio>
+#include <cstdlib>
 #include <functional>
-#include <iostream>
 #include <list>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
-#include <queue>
 #include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "apps/app_api.hpp"
@@ -18,14 +19,20 @@
 #include "fonts/poppins_12.hpp"
 #include "fonts/poppins_8.hpp"
 #include "hooked_functions.h"
-#include "timer_helper.hpp"
 
-DECLARE_FN_TYPE(app_register_fn_t, app_descriptor_t *, app_api_t controller_api, void **userptr);
-
-class display_controller : display_controller_api {
+class display_controller : public display_controller_api {
   friend class main_menu_app;
 
   using app_loader_desc_t = std::pair<app_loader_callback_fn_t, void *>;
+
+  struct timer {
+    uint32_t id;
+    std::function<void()> callback;
+    std::chrono::milliseconds interval;
+    bool repeat;
+    std::chrono::steady_clock::time_point due;
+    bool cancelled = false; // removed at the next heartbeat, since it may be running
+  };
 
   static constexpr std::chrono::milliseconds WAKE_STATE_TIMEOUTS[] = {
     std::chrono::milliseconds(0'000), // WAKE_STATE_SLEEP
@@ -34,7 +41,7 @@ class display_controller : display_controller_api {
   };
 
   uint32_t (*timer_create_ex)(uint32_t, uint32_t, void (*)(void *), void *);
-  uint32_t (*timer_delete_ex)(uint32_t);
+  static inline uint32_t (*timer_delete_ex)(uint32_t) = nullptr;
   uint32_t (*get_msgQ_id)(uint32_t);
   uint32_t (*msgQex_send)(uint32_t, uint32_t *, uint32_t, uint32_t);
 
@@ -59,7 +66,7 @@ class display_controller : display_controller_api {
                                   },
                                    nullptr };
 
-  std::vector<std::string> app_lookup_paths = get_app_lookup_paths();
+  // The first one is the main menu
   std::vector<std::pair<app_descriptor, void *>> apps{};
   std::map<std::string, app_loader_desc_t> app_loaders{};
   std::optional<size_t> active_app_index = std::nullopt;
@@ -72,7 +79,7 @@ class display_controller : display_controller_api {
   // Serializes everything that touches apps, Clay or the timers. Key presses arrive on the notify thread, while the
   // heartbeat runs on the OSA timer thread.
   std::recursive_mutex ui_mutex;
-  std::list<timer_helper> active_timers{};
+  std::list<timer> active_timers{};
   uint32_t next_timer_id = 1;
   std::optional<uint32_t> heartbeat_timer_id;
 
@@ -89,9 +96,11 @@ class display_controller : display_controller_api {
 
   void set_active_app(std::optional<size_t> app_index);
 
+  void redraw_active_app();
+
   void on_heartbeat_timer();
 
-  void send_msg(const uint32_t msg_type) const;
+  void send_msg(uint32_t msg_type) const;
 
   void bump_wake_state();
 
@@ -120,20 +129,15 @@ public:
   [[nodiscard]] bool active() const { return is_active; }
   [[nodiscard]] bool is_own_screen(const lcd_screen *screen) const { return screen == &secret_screen; }
   [[nodiscard]] bool is_small_screen() const { return is_small_screen_mode; }
-  [[nodiscard]] const font_registry_t &get_font_registry() const { return font_registry; }
 
-  Clay_Dimensions clay_measure_text(const Clay_StringSlice &text, Clay_TextElementConfig *config);
+  [[nodiscard]] Clay_Dimensions measure_text(const Clay_StringSlice &text, const Clay_TextElementConfig &config) const;
 
   void clay_render(const Clay_RenderCommandArray &cmds);
 
-  void draw_frame(const std::span<const uint16_t> &buf) {
+  void draw_frame(const std::span<const uint16_t> buf) {
     const size_t max_size = secret_screen.buf_len / sizeof(uint16_t);
     std::copy_n(buf.begin(), std::min(buf.size(), max_size), secret_screen_buf);
     lcd_refresh_screen(&secret_screen);
-  }
-
-  void draw_frame(const std::span<uint16_t> &buf) {
-    return draw_frame(static_cast<const std::span<const uint16_t>>(buf));
   }
 
   [[nodiscard]] std::optional<uint16_t> get_font(const std::string &fontName, int fontSize) const;
@@ -142,13 +146,11 @@ public:
 
   void switch_to_small_screen_mode();
 
-  void refresh_screen() const { lcd_refresh_screen(&secret_screen); }
-
   void on_keypress(int button);
 
   void
   register_app_loader(const std::string &file_extension, app_loader_callback_fn_t loader_fn, void *userptr = nullptr) {
-    app_loaders[file_extension] = std::make_pair(loader_fn, userptr);
+    app_loaders[file_extension] = { loader_fn, userptr };
   }
 
   void goto_main_menu();
@@ -157,10 +159,5 @@ public:
 
   uint32_t schedule_timer(std::function<void()> &&callback, uint32_t interval_ms, bool repeat = false);
 
-  uint32_t
-  schedule_timer(void (*callback)(void *userptr), uint32_t interval_ms, bool repeat = false, void *userptr = nullptr);
-
   uint32_t cancel_timer(uint32_t timer_id);
-
-  const std::vector<std::pair<app_descriptor, void *>> &get_apps() { return apps; }
 };

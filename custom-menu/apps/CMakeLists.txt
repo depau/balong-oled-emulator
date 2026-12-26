@@ -62,6 +62,9 @@ set(APPS_ESIM_MANAGER_ORDER 11 CACHE STRING "Order of eSIM Manager App in Menu")
 option(APPS_WIFI "Build Wi-Fi App" ON)
 set(APPS_WIFI_ORDER 20 CACHE STRING "Order of Wi-Fi App in Menu")
 
+option(APPS_USB_GADGET "Build USB Gadget App" ON)
+set(APPS_USB_GADGET_ORDER 30 CACHE STRING "Order of USB Gadget App in Menu")
+
 option(APPS_LUA_BINDING "Build Lua Binding App" ON)
 set(APPS_LUA_BINDING_ORDER 0 CACHE STRING "Order of Lua Binding App in Menu")
 
@@ -79,6 +82,7 @@ custom_menu_add_app(APPS_SMS ${APPS_SMS_ORDER} sms)
 custom_menu_add_app(APPS_SIM_TOOLKIT ${APPS_SIM_TOOLKIT_ORDER} sim_toolkit)
 custom_menu_add_app(APPS_ESIM_MANAGER ${APPS_ESIM_MANAGER_ORDER} esim_manager ${APPS_SETTINGS_FOLDER})
 custom_menu_add_app(APPS_WIFI ${APPS_WIFI_ORDER} wifi ${APPS_SETTINGS_FOLDER})
+custom_menu_add_app(APPS_USB_GADGET ${APPS_USB_GADGET_ORDER} usb_gadget ${APPS_SETTINGS_FOLDER})
 custom_menu_add_app(APPS_LUA_BINDING ${APPS_LUA_BINDING_ORDER} lua_binding ${APPS_DEMOS_FOLDER})
 custom_menu_add_app(APPS_POWER ${APPS_POWER_ORDER} power ${APPS_SETTINGS_FOLDER})
 custom_menu_add_app(APPS_MATRIX ${APPS_MATRIX_ORDER} matrix ${APPS_DEMOS_FOLDER})

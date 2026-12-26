@@ -34,7 +34,7 @@ public:
     menu_screen_demo_menu.emplace_back(std::make_unique<ui::actions::label>("Label"));
     menu_screen_demo_menu.emplace_back(std::make_unique<ui::actions::page_break>());
     menu_screen_demo_menu.emplace_back(
-      std::make_unique<ui::actions::label>("Long label that spans multiple lines", true));
+      std::make_unique<ui::actions::label>("Long label that spans multiple lines"));
     menu_screen_demo_menu.emplace_back(std::make_unique<ui::actions::page_break>());
     menu_screen_demo_menu.emplace_back(std::make_unique<ui::actions::toggle>(
       "Checkbox",
@@ -53,7 +53,7 @@ public:
       true,
       ui::actions::toggle::display_mode::SWITCH));
     menu_screen_demo_menu.emplace_back(std::make_unique<ui::actions::page_break>());
-    menu_screen_demo_menu.emplace_back(std::make_unique<ui::actions::label>("Unhoverable label", false, false));
+    menu_screen_demo_menu.emplace_back(std::make_unique<ui::actions::label>("Unhoverable label", false));
     menu_screen_demo_menu.emplace_back(std::make_unique<ui::actions::radio>("Radio 1", "radio1", demo_radio_group));
     menu_screen_demo_menu.emplace_back(std::make_unique<ui::actions::radio>("Radio 2", "radio2", demo_radio_group));
     menu_screen_demo_menu.emplace_back(std::make_unique<ui::actions::page_break>());

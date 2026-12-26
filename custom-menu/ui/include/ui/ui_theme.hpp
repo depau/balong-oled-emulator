@@ -29,6 +29,7 @@ constexpr int BORDER_DISABLED_ACTIVE_PX = BORDER_PX;
 #define ROOT_PADDING 4
 #define LIST_PADDING 2
 #define MENUENTRY_PADDING 2
+#define HEADER_MAX_LINES 3
 
 // Typography
 constexpr auto FONT_NAME_TEXT = "Poppins";

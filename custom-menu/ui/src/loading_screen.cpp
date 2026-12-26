@@ -7,7 +7,7 @@
 
 using namespace ui::screens;
 
-static std::array<std::unique_ptr<image_descriptor_t>, loading_screen::FRAMES> cached_frames;
+static std::array<std::shared_ptr<image_descriptor_t>, loading_screen::FRAMES> cached_frames;
 
 static void ensure_frames_loaded() {
   if (cached_frames[0] != nullptr)

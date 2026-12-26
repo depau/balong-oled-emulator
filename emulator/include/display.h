@@ -25,8 +25,8 @@ class Display {
   void timer_thread_loop();
   std::atomic_bool running = true;
   mutable std::mutex timers_mutex;
-  std::thread timer_thread;
   std::vector<timer> timers;
+  std::thread timer_thread; // must be initialized after the fields that it uses
 
   uint8_t brightness = 255;
   mutable std::mutex fb_mutex;

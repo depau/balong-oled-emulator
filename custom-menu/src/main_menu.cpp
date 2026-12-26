@@ -49,7 +49,7 @@ void main_menu_app::on_enter(const app_api_t controller_api) {
       showing_error = false;
       session.pop_screen();
     }));
-    error_actions.emplace_back(std::make_unique<ui::actions::label>(*message, true));
+    error_actions.emplace_back(std::make_unique<ui::actions::label>(*message));
     session.push_screen_norender(std::make_unique<ui::screens::menu_screen>(std::move(error_actions), "Error"));
   }
   session.on_enter();

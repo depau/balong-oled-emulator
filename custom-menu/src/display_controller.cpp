@@ -10,6 +10,11 @@
 #include "main_menu.hpp"
 #include "so_app_loader.hpp"
 
+#ifndef APP_LOOKUP_PATH
+// Where the apps are deployed on the device, regardless of the install prefix
+#define APP_LOOKUP_PATH "/app/hijack/apps/"
+#endif
+
 namespace fs = std::filesystem;
 
 // ReSharper disable once CppPassValueParameterByConstReference
@@ -70,10 +75,10 @@ display_controller::~display_controller() {
 
 static std::optional<fs::path> deref_symlink(fs::path p) {
   for (int i = 0; i < 10; ++i) {
-    if (!fs::is_symlink(p)) {
+    std::error_code ec;
+    if (!fs::is_symlink(p, ec)) {
       return p;
     }
-    std::error_code ec;
     fs::path target = fs::read_symlink(p, ec);
     if (ec) {
       std::cerr << "Failed to read symlink: " << p << " - " << ec.message() << std::endl;
@@ -101,13 +106,14 @@ void display_controller::load_apps() {
   std::vector<fs::path> files;
   std::set<fs::path> seen;
   for (const auto &path : app_lookup_paths) {
-    if (!fs::is_directory(path)) {
+    std::error_code ec; // directories that can't be accessed must not prevent the menu from loading
+    if (!fs::is_directory(path, ec)) {
       std::cerr << "App lookup path is not a directory: " << path << std::endl;
       continue;
     }
-    for (const auto &entry : fs::directory_iterator(path)) {
+    for (const auto &entry : fs::directory_iterator(path, ec)) {
       const auto realpath = deref_symlink(entry.path());
-      if (!realpath.has_value() || !fs::is_regular_file(*realpath))
+      if (!realpath.has_value() || !fs::is_regular_file(*realpath, ec))
         continue;
       // The same file may be reachable through more than one lookup path
       if (seen.insert(realpath->lexically_normal()).second)
@@ -183,9 +189,7 @@ std::vector<std::string> display_controller::get_app_lookup_paths() {
 
     app_lookup_paths.emplace_back("./apps/");
 
-#ifdef APP_LOOKUP_PATH
     app_lookup_paths.emplace_back(APP_LOOKUP_PATH);
-#endif
 #ifdef INSTALL_PREFIX
     app_lookup_paths.emplace_back(std::string(INSTALL_PREFIX "/apps/"));
 #endif

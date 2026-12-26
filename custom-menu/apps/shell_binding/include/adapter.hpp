@@ -38,7 +38,11 @@ class shell_script_adapter : public ui::ui_session_app<shell_script_adapter> {
 
   void run_process(const std::optional<std::string> &arg = std::nullopt);
 
-  void on_action(const std::string &arg) { run_process(arg); }
+  void on_action(const std::string &arg) {
+    // The menu remains visible for a moment while the previous action is running
+    if (poll_timer_id == 0)
+      run_process(arg);
+  }
 
   void add_deferred_items(std::vector<std::string> &deferred_items);
 

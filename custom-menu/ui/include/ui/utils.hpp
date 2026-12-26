@@ -62,12 +62,14 @@ inline void ui_add_header(app_api_t controller_api,
                           const bool can_scroll_down = false) {
   const auto [textWidth, textHeight] = controller_api->clay_measure_text(title, textCfg);
 
+  // Long titles wrap, but they are cut after a few lines to leave some room for the content
   CLAY(CLAY_ID("Header"), {
     .layout = {
-      .sizing = { CLAY_SIZING_GROW(), CLAY_SIZING_FIT() },
+      .sizing = { CLAY_SIZING_GROW(), CLAY_SIZING_FIT(0, textHeight * HEADER_MAX_LINES + 2) },
       .padding = { .left = 2, .right = 2, .bottom = 2 },
       .layoutDirection = CLAY_LEFT_TO_RIGHT,
     },
+    .clip = { .vertical = true },
   }) {
 
     ui_horizontal_line(ui::theme::COLOR_TEXT, textHeight, { 0, 4, static_cast<uint16_t>(textHeight / 2), 0 });

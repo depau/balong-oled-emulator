@@ -141,6 +141,14 @@ public:
     explicit group(const size_t initial_index, on_select_fn_t &&on_select) :
       selected_index(initial_index), on_select(std::move(on_select)) {}
 
+    ~group() {
+      // The radio buttons may outlive the group
+      for (radio *r : radios) {
+        if (r != nullptr)
+          r->radio_group = nullptr;
+      }
+    }
+
     // Forbid copy
     group &operator=(const group &other) = delete;
     group(const group &other) = delete;

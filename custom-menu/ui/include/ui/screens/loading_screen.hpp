@@ -26,7 +26,7 @@ public:
     on_keypress(std::move(on_keypress)), text(text) {}
 
   /**
-   * Set the text shown below the spinner, effective at the next frame.
+   * Set the text shown next to the spinner, effective at the next frame.
    */
   void set_text(const std::string &new_text) { text = new_text; }
 
@@ -49,7 +49,8 @@ public:
           .x = CLAY_ALIGN_X_CENTER,
           .y = CLAY_ALIGN_Y_CENTER,
         },
-        .layoutDirection = CLAY_TOP_TO_BOTTOM,
+        // Small displays aren't tall enough for the text to be below the spinner
+        .layoutDirection = controller_api.get_screen_height() > 64 ? CLAY_TOP_TO_BOTTOM : CLAY_LEFT_TO_RIGHT,
       },
       .backgroundColor = ui::theme::COLOR_SURFACE,
     }) {

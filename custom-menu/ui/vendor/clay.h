@@ -2058,7 +2058,8 @@ void Clay__OpenTextElement(Clay_String text, Clay_TextElementConfig *textConfig)
     Clay__StringArray_Add(&context->layoutElementIdStrings, elementId.stringId);
     Clay_Dimensions textDimensions = { .width = textMeasured->unwrappedDimensions.width, .height = textConfig->lineHeight > 0 ? (float)textConfig->lineHeight : textMeasured->unwrappedDimensions.height };
     textElement->dimensions = textDimensions;
-    textElement->minDimensions = CLAY__INIT(Clay_Dimensions) { .width = textMeasured->minWidth, .height = textDimensions.height };
+    // LOCAL PATCH: words that are wider than the container are broken, so wrapped text can shrink below its longest word
+    textElement->minDimensions = CLAY__INIT(Clay_Dimensions) { .width = textConfig->wrapMode == CLAY_TEXT_WRAP_WORDS ? 0 : textMeasured->minWidth, .height = textDimensions.height };
     textElement->childrenOrTextContent.textElementData = Clay__TextElementDataArray_Add(&context->textElementData, CLAY__INIT(Clay__TextElementData) { .text = text, .preferredDimensions = textMeasured->unwrappedDimensions, .elementIndex = context->layoutElements.length - 1 });
     textElement->elementConfigs = CLAY__INIT(Clay__ElementConfigArraySlice) {
             .length = 1,
@@ -2551,22 +2552,49 @@ void Clay__CalculateFinalLayout(void) {
         }
         float spaceWidth = Clay__MeasureText(CLAY__INIT(Clay_StringSlice) { .length = 1, .chars = CLAY__SPACECHAR.chars, .baseChars = CLAY__SPACECHAR.chars }, textConfig, context->measureTextUserData).width;
         int32_t wordIndex = measureTextCacheItem->measuredWordsStartIndex;
+        int32_t brokenChars = 0; // Leading chars of the current word that were already moved to the previous lines
         while (wordIndex != -1) {
             if (context->wrappedTextLines.length > context->wrappedTextLines.capacity - 1) {
                 break;
             }
             Clay__MeasuredWord *measuredWord = Clay__MeasuredWordArray_Get(&context->measuredWords, wordIndex);
-            // Only word on the line is too large, just render it anyway
+            // LOCAL PATCH: only word on the line is too large, break it between characters
             if (lineLengthChars == 0 && lineWidth + measuredWord->width > containerElement->dimensions.width) {
-                Clay__WrappedTextLineArray_Add(&context->wrappedTextLines, CLAY__INIT(Clay__WrappedTextLine) { { measuredWord->width, lineHeight }, { .length = measuredWord->length, .chars = &textElementData->text.chars[measuredWord->startOffset] } });
-                textElementData->wrappedLines.length++;
-                wordIndex = measuredWord->next;
-                lineStartOffset = measuredWord->startOffset + measuredWord->length;
+                const char *chars = &textElementData->text.chars[measuredWord->startOffset + brokenChars];
+                int32_t remainingChars = measuredWord->length - brokenChars;
+                int32_t fittingChars = 0;
+                float fittingWidth = 0;
+                while (fittingChars < remainingChars) {
+                    // Keep UTF-8 sequences together
+                    int32_t charLength = 1;
+                    while ((chars[fittingChars] & 0xC0) == 0xC0 && charLength < 4 && fittingChars + charLength < remainingChars && (chars[fittingChars + charLength] & 0xC0) == 0x80) {
+                        charLength++;
+                    }
+                    float charWidth = Clay__MeasureText(CLAY__INIT(Clay_StringSlice) { .length = charLength, .chars = &chars[fittingChars], .baseChars = textElementData->text.chars }, textConfig, context->measureTextUserData).width;
+                    // Always make progress, and let the trailing space overflow
+                    if (fittingChars > 0 && chars[fittingChars] != ' ' && fittingWidth + charWidth > containerElement->dimensions.width) {
+                        break;
+                    }
+                    fittingWidth += charWidth;
+                    fittingChars += charLength;
+                }
+                if (fittingChars < remainingChars) {
+                    Clay__WrappedTextLineArray_Add(&context->wrappedTextLines, CLAY__INIT(Clay__WrappedTextLine) { { fittingWidth, lineHeight }, { .length = fittingChars, .chars = chars } });
+                    textElementData->wrappedLines.length++;
+                    brokenChars += fittingChars;
+                } else {
+                    // The next words may still fit on the same line
+                    lineStartOffset = measuredWord->startOffset + brokenChars;
+                    lineLengthChars = remainingChars;
+                    lineWidth = fittingWidth + textConfig->letterSpacing;
+                    brokenChars = 0;
+                    wordIndex = measuredWord->next;
+                }
             }
             // measuredWord->length == 0 means a newline character
             else if (measuredWord->length == 0 || lineWidth + measuredWord->width > containerElement->dimensions.width) {
                 // Wrapped text lines list has overflowed, just render out the line
-                bool finalCharIsSpace = textElementData->text.chars[CLAY__MAX(lineStartOffset + lineLengthChars - 1, 0)] == ' ';
+                bool finalCharIsSpace = lineLengthChars > 0 && textElementData->text.chars[lineStartOffset + lineLengthChars - 1] == ' ';
                 Clay__WrappedTextLineArray_Add(&context->wrappedTextLines, CLAY__INIT(Clay__WrappedTextLine) { { lineWidth + (finalCharIsSpace ? -spaceWidth : 0), lineHeight }, { .length = lineLengthChars + (finalCharIsSpace ? -1 : 0), .chars = &textElementData->text.chars[lineStartOffset] } });
                 textElementData->wrappedLines.length++;
                 if (lineLengthChars == 0 || measuredWord->length == 0) {

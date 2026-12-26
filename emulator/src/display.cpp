@@ -228,26 +228,21 @@ void Display::timer_thread_loop() {
       std::unique_lock lock(timers_mutex);
 
       while (!timers.empty() && timers.front().is_expired()) {
-        auto &t = timers.front();
-        timer_debugf("emulator: timer expired: timer_id=%u, size=%zu\n", t.get_id(), timers.size());
+        // Copy it, since updating the heap moves the timers around, and the callback may add or remove some
+        const timer to_run = timers.front();
+        timer_debugf("emulator: timer expired: timer_id=%u, size=%zu\n", to_run.get_id(), timers.size());
 
-        if (t.should_repeat()) {
-          t.reset();
-          std::make_heap(timers.begin(), timers.end(), timer::compare_deadlines_reverse);
-
-          lock.unlock();
-          t.run();
-          lock.lock();
+        std::pop_heap(timers.begin(), timers.end(), timer::compare_deadlines_reverse);
+        if (to_run.should_repeat()) {
+          timers.back().reset();
+          std::push_heap(timers.begin(), timers.end(), timer::compare_deadlines_reverse);
         } else {
-          std::pop_heap(timers.begin(), timers.end(), timer::compare_deadlines_reverse);
-          auto to_run = std::move(t);
           timers.pop_back();
-          timer_debugf("emulator: removing non-repeating timer: timer_id=%u, size=%zu\n", t.get_id(), timers.size());
-
-          lock.unlock();
-          to_run.run();
-          lock.lock();
         }
+
+        lock.unlock();
+        to_run.run();
+        lock.lock();
       }
     }
 

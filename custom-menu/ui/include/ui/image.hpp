@@ -96,14 +96,15 @@ enum class rotation_boundary_mode {
 /**
  * Rotate an image by the specified angle (in degrees).
  * If the angle is a multiple of 90, the image is rotated by simple pixel transposition.
- * Otherwise, the image is rotated by inverse mapping with nearest-neighbor interpolation.
+ * Otherwise, the image is rotated by inverse mapping with bilinear interpolation.
  *
  * @param src Source image descriptor
  * @param angle_deg Rotation angle in degrees (positive values rotate clockwise)
  * @param mode Boundary mode for handling image boundaries
- * @return A unique pointer to the rotated image descriptor
+ * @return A pointer to the rotated image descriptor, which may own its data (hence shared_ptr, that remembers how to
+ * delete it)
  */
-std::unique_ptr<image_descriptor_t>
+std::shared_ptr<image_descriptor_t>
 rotate_image(const image_descriptor_t &src,
              const int angle_deg,
              const rotation_boundary_mode mode = rotation_boundary_mode::EXPAND_SIZE);

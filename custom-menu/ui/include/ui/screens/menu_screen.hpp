@@ -103,7 +103,6 @@ private:
                 .padding = CLAY_PADDING_ALL(MENUENTRY_PADDING),
               },
               .backgroundColor = (action->is_enabled() && action->is_selectable()) ? theme::COLOR_ACTIVE_BACKGROUND : theme::COLOR_DISABLED_ACTIVE_BACKGROUND,
-              .clip = { .horizontal =  !action->is_multiline(), .vertical = false },
               .border = (action->is_enabled() && action->is_selectable()) ? activeBorderCfg : disabledActiveBorderCfg,
             };
             text_config = action->is_enabled() ? &activeTextCfg : &disabledTextCfg;
@@ -114,7 +113,6 @@ private:
                 .padding = CLAY_PADDING_ALL(MENUENTRY_PADDING),
               },
               .backgroundColor = action->is_enabled() ? theme::COLOR_BACKGROUND : theme::COLOR_DISABLED_BACKGROUND,
-              .clip = { .horizontal =  !action->is_multiline(), .vertical = false },
             };
             text_config = action->is_enabled() ? &textCfg : &disabledTextCfg;
           }
@@ -162,6 +160,9 @@ public:
   menu_screen &operator=(const menu_screen &) = delete;
 
   void render(display_controller_api &controller_api) override {
+    // The owner of the actions may have removed some of them
+    if (active_entry >= actions->size())
+      set_active_entry(0);
     auto textCfg = (Clay_TextElementConfig) {
       .textColor = ui::theme::COLOR_TEXT,
       .fontId = controller_api.get_font(theme::FONT_NAME_TEXT, theme::FONT_SIZE_TEXT).value_or(0),

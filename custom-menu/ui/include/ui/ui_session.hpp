@@ -14,6 +14,7 @@ class ui_session {
   std::vector<std::unique_ptr<screens::iscreen>> removed_screens;
   uint32_t tick_timer_id = 0;
   int fps = 0;
+  bool entered = false;
 
   void tick(std::chrono::steady_clock::time_point now) const {
     assert(controller_api != nullptr && "Controller API is null");
@@ -24,6 +25,9 @@ class ui_session {
 
   void ensure_tick_timer() {
     assert(controller_api != nullptr && "Controller API is null");
+    // A key press or a tick may have just left the app: don't keep drawing over the next one
+    if (!entered)
+      return;
     const int new_fps = needs_ticks_per_second();
 
     // No change in fps, timer state is correct -> do nothing
@@ -64,6 +68,7 @@ public:
    * Must be called when entering the UI session.
    */
   void on_enter() {
+    entered = true;
     render();
     ensure_tick_timer();
   }
@@ -73,6 +78,7 @@ public:
    */
   void on_leave() {
     assert(controller_api != nullptr && "Controller API is null");
+    entered = false;
     if (tick_timer_id != 0) {
       controller_api->cancel_timer(tick_timer_id);
       tick_timer_id = 0;
@@ -172,6 +178,7 @@ public:
   void pop_screen() {
     pop_screen_norender();
     render();
+    ensure_tick_timer();
   }
 
   /**

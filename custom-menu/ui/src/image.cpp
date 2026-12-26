@@ -6,7 +6,7 @@
 
 using namespace ui;
 
-std::unique_ptr<image_descriptor_t>
+std::shared_ptr<image_descriptor_t>
 ui::rotate_image(const image_descriptor_t &src, const int angle_deg, const rotation_boundary_mode mode) {
   if (angle_deg % 360 == 0) {
     return std::make_unique<image_descriptor_t>(src);
@@ -92,19 +92,29 @@ ui::rotate_image(const image_descriptor_t &src, const int angle_deg, const rotat
         const double src_x_f = cos_angle * dx + sin_angle * dy + src_cx;
         const double src_y_f = -sin_angle * dx + cos_angle * dy + src_cy;
 
-        const int src_x = static_cast<int>(std::round(src_x_f));
-        const int src_y = static_cast<int>(std::round(src_y_f));
+        const int src_x0 = static_cast<int>(std::floor(src_x_f));
+        const int src_y0 = static_cast<int>(std::floor(src_y_f));
 
-        if (src_x >= 0 && src_x < src.width && src_y >= 0 && src_y < src.height) {
-          const size_t src_idx = (static_cast<size_t>(src_y) * static_cast<size_t>(src.width) +
-                                  static_cast<size_t>(src_x)) *
-                                 4;
+        // Bilinear interpolation. Colors are weighted by alpha, so that transparent pixels don't bleed into the edges.
+        double r = 0, g = 0, b = 0, a = 0;
+        for (int src_y = std::max(src_y0, 0); src_y <= std::min(src_y0 + 1, src.height - 1); ++src_y) {
+          for (int src_x = std::max(src_x0, 0); src_x <= std::min(src_x0 + 1, src.width - 1); ++src_x) {
+            const uint8_t *pixel = src.data + (static_cast<size_t>(src_y) * static_cast<size_t>(src.width) +
+                                               static_cast<size_t>(src_x)) *
+                                                4;
+            const double weight = (1.0 - std::abs(src_x_f - src_x)) * (1.0 - std::abs(src_y_f - src_y)) * pixel[3];
+            r += weight * pixel[0];
+            g += weight * pixel[1];
+            b += weight * pixel[2];
+            a += weight;
+          }
+        }
+        if (a > 0) {
           const size_t dst_idx = static_cast<size_t>(y) * static_cast<size_t>(dest_width) + static_cast<size_t>(x);
-
-          (*dst)[dst_idx].r = src.data[src_idx + 0];
-          (*dst)[dst_idx].g = src.data[src_idx + 1];
-          (*dst)[dst_idx].b = src.data[src_idx + 2];
-          (*dst)[dst_idx].a = src.data[src_idx + 3];
+          (*dst)[dst_idx] = { static_cast<uint8_t>(std::lround(r / a)),
+                              static_cast<uint8_t>(std::lround(g / a)),
+                              static_cast<uint8_t>(std::lround(b / a)),
+                              static_cast<uint8_t>(std::lround(a)) };
         }
       }
     }

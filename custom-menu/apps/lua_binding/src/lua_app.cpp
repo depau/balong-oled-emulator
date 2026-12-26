@@ -245,7 +245,7 @@ int lua_app::ui_menu(lua_State *L) {
       if (text == "-")
         actions.push_back(std::make_unique<ui::actions::page_break>());
       else
-        actions.push_back(std::make_unique<ui::actions::label>(text, true));
+        actions.push_back(std::make_unique<ui::actions::label>(text));
       lua_settop(L, 2);
       continue;
     }

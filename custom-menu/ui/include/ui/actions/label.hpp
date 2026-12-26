@@ -11,13 +11,11 @@ namespace ui::actions {
  */
 class label final : public iaction {
   std::string text = "Button";
-  bool multiline = false;
   bool hoverable = true;
 
 public:
   label() = default;
-  explicit label(const std::string &text, const bool multiline = false, const bool hoverable = true) :
-    text(text), multiline(multiline), hoverable(hoverable) {}
+  explicit label(const std::string &text, const bool hoverable = true) : text(text), hoverable(hoverable) {}
 
   const std::string &get_text() const override { return text; }
 
@@ -26,8 +24,6 @@ public:
   bool is_hoverable() const override { return hoverable; }
 
   bool is_enabled() const override { return true; }
-
-  bool is_multiline() const override { return multiline; }
 };
 
 } // namespace ui::actions

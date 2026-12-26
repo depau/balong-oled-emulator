@@ -98,7 +98,7 @@ void shell_script_adapter::parse_actions_from_stdout(const std::string &stdout_d
       title = line.substr(6);
     } else if (line.starts_with("text:")) {
       const std::string action_text = line.substr(5);
-      actions.emplace_back(std::make_unique<ui::actions::label>(action_text, true));
+      actions.emplace_back(std::make_unique<ui::actions::label>(action_text));
     } else if (line.starts_with("pagebreak:")) {
       actions.emplace_back(std::make_unique<ui::actions::page_break>());
     }

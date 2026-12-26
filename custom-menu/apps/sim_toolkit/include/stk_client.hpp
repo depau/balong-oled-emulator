@@ -9,6 +9,8 @@ namespace stk {
 /** One line of a ^STGI menu reply */
 struct item {
   int index = 0;
+  /** Info items (index 240) are displayed as plain text, not as buttons */
+  bool is_label = false;
   std::string text;
 };
 

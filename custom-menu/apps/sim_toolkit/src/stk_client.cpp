@@ -132,10 +132,12 @@ std::optional<menu> parse_menu(const std::vector<std::string> &lines) {
     item entry;
     entry.index = atoi(line.c_str() + colon + 1);
 
-    // The card uses high item numbers for on-screen chrome: 240 is close, 241/242 page
-    // markers. They are not choices, so drop them and let the app draw its own controls.
-    if (entry.index >= 240)
+    // The card uses high item numbers for on-screen chrome: 241/242 are page markers,
+    // dropped so the app can draw its own controls. 240 is a read-only info line
+    // (e.g. the ICCID on a profile-info screen), kept as a plain label.
+    if (entry.index == 241 || entry.index == 242)
       continue;
+    entry.is_label = entry.index >= 240;
 
     entry.text = decode_text(line.substr(quote1 + 1));
 

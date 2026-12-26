@@ -1,8 +1,13 @@
+#include <algorithm>
+#include <cstdlib>
 #include <list>
 #include <memory>
 #include <mutex>
+#include <optional>
+#include <string>
 #include <unistd.h>
 #include <utility>
+#include <vector>
 
 #include "apps/app_api.hpp"
 #include "stk_client.hpp"
@@ -22,7 +27,7 @@
  */
 class sim_toolkit_app : public ui::ui_session_app<sim_toolkit_app> {
   struct request {
-    enum class kind { MAIN_MENU, SELECT_ITEM, CONFIRM_TEXT, GO_BACK, END_SESSION } type;
+    enum class kind { MAIN_MENU, SELECT_ITEM, CONFIRM_TEXT, END_SESSION } type;
     int value = 0;
   };
 
@@ -31,6 +36,8 @@ class sim_toolkit_app : public ui::ui_session_app<sim_toolkit_app> {
     enum class kind { MENU, TEXT, ERROR } type = kind::ERROR;
     stk::menu menu;
     std::string text;
+    /** A text that was pending when the SIM was asked for something else */
+    std::string notice;
   };
 
   /**
@@ -40,8 +47,13 @@ class sim_toolkit_app : public ui::ui_session_app<sim_toolkit_app> {
   struct at_session {
     // Only used by the worker, while holding port_mutex
     ui::at_client port;
-    /** The AT type number of the current STK command, used as ^STGR's first parameter */
-    int current_type = 0;
+    /**
+     * The ^STGI query that returned the current screen: 0 for the main menu, 6 for anything below it, 1 for a text.
+     * ^STGR takes the same number. The type in the reply lines is unrelated: the main menu may have any.
+     */
+    int level = 0;
+    /** The raw lines of the current screen */
+    std::vector<std::string> screen;
 
     // Protects the fields below
     std::mutex mutex;
@@ -52,32 +64,53 @@ class sim_toolkit_app : public ui::ui_session_app<sim_toolkit_app> {
   /** Held by the worker that is using the AT port, which can't serve two sessions at the same time */
   static inline std::mutex port_mutex;
 
+  static constexpr auto ACKNOWLEDGE_TEXT = "AT^STGR=1,1,0,0";
+  /** The modem needs a moment after an answer: asking for the next screen too soon fails with +CME ERROR: 100 */
+  static constexpr useconds_t SETTLE_TIME_US = 500000;
+
   app_api_t controller_api = nullptr;
   std::shared_ptr<at_session> session;
   ui::background_tasks tasks;
   bool running = false;
 
-  /**
-   * Classify the current state by asking the SIM what it wants.
-   */
-  static std::optional<command> query(ui::at_client &port);
+  static constexpr int MAX_FAILURES = 3;
+  /** Consecutive failures, also counting the previous times the app was opened */
+  int failures = 0;
 
   /**
-   * Classify raw lines from the card into a menu or a text to display.
+   * Classify the reply to ^STGI=<level>,0 into a menu or a text to display.
    */
-  static std::optional<command> classify(const std::vector<std::string> &lines);
+  static std::optional<command> classify(int level, const std::vector<std::string> &lines);
 
   /**
-   * Tell the SIM what the user answered, then ask the card what it wants next.
+   * Ask the SIM for its current screen, trying the given levels in order until one answers.
    *
-   * This port does not deliver the card's proactive commands spontaneously, so after the
-   * terminal response the next command must be polled, trying the given query types in
-   * order until one answers.
+   * This port does not deliver the card's proactive commands spontaneously, so they must be polled.
    */
-  static std::optional<command> respond(const ui::background_tasks::context &context,
-                                        ui::at_client &port,
-                                        const std::string &at_command,
-                                        const std::vector<int> &probe_types);
+  static std::optional<command> read_screen(const ui::background_tasks::context &context,
+                                            at_session &session,
+                                            const std::vector<int> &levels);
+
+  /** Whether the last command failed because the SIM is waiting for something else */
+  static bool is_busy(const ui::at_client &port) {
+    return port.last_error() == "+CME ERROR: 100" || port.last_error() == "+CME ERROR: 14";
+  }
+
+  /**
+   * If the SIM is waiting for a text to be acknowledged, do it. Until then it may refuse any other answer.
+   *
+   * @param text Set to the text, if there was one
+   * @return true if a text was acknowledged
+   */
+  static bool acknowledge_text(ui::at_client &port, std::string &text);
+
+  /**
+   * Tell the SIM what the user answered to the current screen.
+   *
+   * @param notice Set to the text that was in the way, if there was one
+   * @return true if there may be a new screen to read
+   */
+  static bool answer(at_session &session, const std::string &at_command, std::string &notice);
 
   /**
    * Drain the request queue on a background thread, posting every result back to the UI thread.
@@ -110,21 +143,28 @@ class sim_toolkit_app : public ui::ui_session_app<sim_toolkit_app> {
     get_ui_session().replace_screen(make_loading_screen());
   }
 
-  void show_menu(const stk::menu &menu);
+  /**  notice A text from the SIM to show above the menu, if not empty */
+  void show_menu(const stk::menu &menu, const std::string &notice);
 
   void show_text(const std::string &text);
 
-  void show_error(const std::string &message) {
+  void show_error() {
     ui::screens::menu_screen::actions_vector_t actions;
     actions.emplace_back(std::make_unique<ui::actions::button>(GLYPH_ARROW_BACK " Back",
                                                                [this] { controller_api->goto_main_menu(); }));
-    actions.emplace_back(std::make_unique<ui::actions::label>(message));
+    if (++failures < MAX_FAILURES) {
+      actions.emplace_back(std::make_unique<ui::actions::label>("The SIM toolkit is not available"));
+      actions.emplace_back(std::make_unique<ui::actions::button>(GLYPH_REFRESH " Try again", [this] {
+        post_and_wait(request{ .type = request::kind::MAIN_MENU });
+      }));
+    } else {
+      actions.emplace_back(std::make_unique<ui::actions::label>(
+        "The SIM card is not responding. Turn the router off and on again"));
+    }
     get_ui_session().replace_screen(std::make_unique<ui::screens::menu_screen>(std::move(actions), "SIM toolkit"));
   }
 
 public:
-  sim_toolkit_app() = default;
-
   explicit sim_toolkit_app(const app_api_t controller_api) :
     ui_session_app(controller_api), controller_api(controller_api), tasks(controller_api) {}
 
@@ -134,12 +174,15 @@ public:
   wake_state_t get_minimum_wake_state(app_api_t) { return running ? WAKE_STATE_DIM : WAKE_STATE_SLEEP; }
 };
 
-std::optional<sim_toolkit_app::command> sim_toolkit_app::classify(const std::vector<std::string> &lines) {
+std::optional<sim_toolkit_app::command> sim_toolkit_app::classify(const int level,
+                                                                  const std::vector<std::string> &lines) {
   command result;
-  if (const auto menu = stk::parse_menu(lines)) {
-    result.type = command::kind::MENU;
-    result.menu = std::move(*menu);
-    return result;
+  if (level != 1) {
+    if (auto menu = stk::parse_menu(lines)) {
+      result.type = command::kind::MENU;
+      result.menu = std::move(*menu);
+      return result;
+    }
   }
 
   for (const std::string &line : lines) {
@@ -155,41 +198,63 @@ std::optional<sim_toolkit_app::command> sim_toolkit_app::classify(const std::vec
   return std::nullopt;
 }
 
-std::optional<sim_toolkit_app::command> sim_toolkit_app::query(ui::at_client &port) {
-  const auto lines = port.command("AT^STGI=0,0");
-  if (!lines.has_value()) {
-    // Without a menu there is no session
-    return std::nullopt;
-  }
-  return classify(*lines);
-}
-
-std::optional<sim_toolkit_app::command> sim_toolkit_app::respond(const ui::background_tasks::context &context,
-                                                                 ui::at_client &port,
-                                                                 const std::string &at_command,
-                                                                 const std::vector<int> &probe_types) {
-  const auto reply = port.command(at_command);
-  if (!reply.has_value())
-    return std::nullopt;
-
-  // The modem needs a moment after the terminal response before the next command is
-  // queryable; asking too soon fails with +CME ERROR: 100
-  usleep(500000);
-
-  for (const int probe : probe_types) {
+std::optional<sim_toolkit_app::command> sim_toolkit_app::read_screen(const ui::background_tasks::context &context,
+                                                                     at_session &session,
+                                                                     const std::vector<int> &levels) {
+  for (const int level : levels) {
     if (context.stopped())
       break;
-    if (const auto lines = port.command("AT^STGI=" + std::to_string(probe) + ",0");
-        lines.has_value() && classify(*lines).has_value())
-      return classify(*lines);
+    auto lines = session.port.command("AT^STGI=" + std::to_string(level) + ",0");
+    if (!lines.has_value()) {
+      if (session.port.last_error().empty())
+        break; // The modem isn't answering at all
+      continue;
+    }
+    if (auto result = classify(level, *lines)) {
+      session.level = level;
+      session.screen = std::move(*lines);
+      return result;
+    }
   }
   return std::nullopt;
+}
+
+bool sim_toolkit_app::acknowledge_text(ui::at_client &port, std::string &text) {
+  // The reply is the type of the pending command, i.e. "^STGI: 1, 0"
+  const auto pending = port.command("AT^STGI?");
+  if (!pending.has_value() || std::none_of(pending->begin(), pending->end(), [](const std::string &line) {
+        return line.starts_with("^STGI:") && atoi(line.c_str() + 6) == 1;
+      }))
+    return false;
+
+  if (const auto lines = port.command("AT^STGI=1,0")) {
+    if (const auto result = classify(1, *lines))
+      text = result->text;
+  }
+  if (!port.command(ACKNOWLEDGE_TEXT).has_value())
+    return false;
+  usleep(SETTLE_TIME_US);
+  return true;
+}
+
+bool sim_toolkit_app::answer(at_session &session, const std::string &at_command, std::string &notice) {
+  if (!session.port.command(at_command).has_value()) {
+    if (!is_busy(session.port) || !acknowledge_text(session.port, notice))
+      return false;
+    // Only try again if the user's choice still refers to what the SIM is showing: the same item number may mean
+    // something else in another menu
+    if (session.port.command("AT^STGI=" + std::to_string(session.level) + ",0") != session.screen)
+      return true;
+    if (!session.port.command(at_command).has_value())
+      return false;
+  }
+  usleep(SETTLE_TIME_US);
+  return true;
 }
 
 void sim_toolkit_app::drain(const ui::background_tasks::context &context, at_session &session) {
   const std::scoped_lock port_lock(port_mutex);
   ui::at_client &port = session.port;
-  int &current_type = session.current_type;
 
   while (true) {
     request req;
@@ -217,53 +282,47 @@ void sim_toolkit_app::drain(const ui::background_tasks::context &context, at_ses
     }
 
     std::optional<command> result;
+    std::string notice;
     switch (req.type) {
     case request::kind::MAIN_MENU:
-      current_type = 0;
-      result = query(port);
+      acknowledge_text(port, notice);
+      result = read_screen(context, session, { 0 });
+      if (!result.has_value() && is_busy(port) && acknowledge_text(port, notice))
+        result = read_screen(context, session, { 0 });
       break;
     case request::kind::SELECT_ITEM:
-      // Selecting an item usually leads to a submenu (query type 6), sometimes a text (1)
-      result = respond(context, port, "AT^STGR=" + std::to_string(current_type) + ",1,1," + std::to_string(req.value),
-                       {6, 1, 0});
+      // Selecting an item usually leads to a submenu, sometimes to a text
+      if (answer(session, "AT^STGR=" + std::to_string(session.level) + ",1,1," + std::to_string(req.value), notice))
+        result = read_screen(context, session, { 6, 1, 0 });
       break;
     case request::kind::CONFIRM_TEXT:
       // After a confirmed text the card goes back to its main menu
-      result = respond(context, port, "AT^STGR=" + std::to_string(current_type) + ",1", {0, 6});
-      break;
-    case request::kind::GO_BACK:
-      // Result 3 goes back to the parent menu, i.e. the main menu (answer type 0)
-      result = respond(context, port, "AT^STGR=0,1,3,0", {0, 6});
+      if (answer(session, ACKNOWLEDGE_TEXT, notice))
+        result = read_screen(context, session, { 0, 6 });
       break;
     case request::kind::END_SESSION:
       // Result 0 ends the session
-      result = respond(context, port, "AT^STGR=0,1,0", {});
+      port.command("AT^STGR=0,1,0");
       break;
     }
-
-    // The reply tag maps to the answer type of the next ^STGR: 9 is a submenu (answers
-    // as 6), 6 is the main menu (answers as 0), and texts are acknowledged as type 1
-    if (result.has_value()) {
-      if (result->type == command::kind::MENU)
-        current_type = result->menu.type == 9 ? 6 : 0;
-      else if (result->type == command::kind::TEXT)
-        current_type = 1;
-    }
+    if (result.has_value())
+      result->notice = std::move(notice);
 
     context.post([this, result = std::move(result)] {
       if (result.has_value()) {
+        failures = 0;
         switch (result->type) {
         case command::kind::MENU:
-          show_menu(result->menu);
+          show_menu(result->menu, result->notice);
           return;
         case command::kind::TEXT:
-          show_text(result->text);
+          show_text(result->notice.empty() ? result->text : result->notice + "\n" + result->text);
           return;
         case command::kind::ERROR:
           break;
         }
       }
-      show_error("The SIM toolkit is not available");
+      show_error();
     });
   }
 
@@ -292,17 +351,23 @@ void sim_toolkit_app::on_leave(app_api_t) {
   tasks.stop();
 }
 
-void sim_toolkit_app::show_menu(const stk::menu &menu) {
+void sim_toolkit_app::show_menu(const stk::menu &menu, const std::string &notice) {
   ui::screens::menu_screen::actions_vector_t actions;
   actions.emplace_back(std::make_unique<ui::actions::button>(GLYPH_ARROW_BACK " Back", [this] {
     post(request{ .type = request::kind::END_SESSION });
     controller_api->goto_main_menu();
   }));
+  if (!notice.empty())
+    actions.emplace_back(std::make_unique<ui::actions::label>(notice));
 
   if (menu.items.empty()) {
     actions.emplace_back(std::make_unique<ui::actions::label>("The menu is empty"));
   } else {
     for (const stk::item &item : menu.items) {
+      if (item.is_label) {
+        actions.emplace_back(std::make_unique<ui::actions::label>(item.text, false));
+        continue;
+      }
       actions.emplace_back(std::make_unique<ui::actions::button>(
         item.text,
         [this, index = item.index] { post_and_wait(request{ request::kind::SELECT_ITEM, index }); },

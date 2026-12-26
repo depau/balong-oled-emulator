@@ -1,9 +1,12 @@
 #include <algorithm>
 #include <chrono>
+#include <cstdio>
+#include <fstream>
 #include <iostream>
 #include <mutex>
 #include <pthread.h>
 #include <span>
+#include <sstream>
 #include <vector>
 
 #include "debug.h"
@@ -24,7 +27,12 @@ constexpr auto LONG_HOLD_TIME = 1s;
 constexpr SDL_Keycode KEY_POWER = SDLK_RETURN;
 constexpr SDL_Keycode KEY_MENU = SDLK_SPACE;
 
-Display::Display() : timer_thread([&] { timer_thread_loop(); }) {
+Display::Display(const bool headless) : timer_thread([&] { timer_thread_loop(); }) {
+  if (headless) {
+    reset_display();
+    return;
+  }
+
   window = SDL_CreateWindow("Balong OLED Emulator",
                             SDL_WINDOWPOS_UNDEFINED,
                             SDL_WINDOWPOS_UNDEFINED,
@@ -61,6 +69,8 @@ Display::Display() : timer_thread([&] { timer_thread_loop(); }) {
 
 Display::~Display() {
   on_quit();
+  if (!window)
+    return;
   TTF_CloseFont(font);
   SDL_DestroyTexture(texture);
   SDL_DestroyRenderer(renderer);
@@ -274,6 +284,11 @@ void Display::repaint_if_pending() {
   if (!repaint_pending.exchange(false))
     return;
 
+  const std::vector<uint32_t> fb = get_visible_framebuffer();
+  SDL_UpdateTexture(texture, nullptr, fb.data(), LCD_WIDTH * static_cast<int>(sizeof(uint32_t)));
+}
+
+std::vector<uint32_t> Display::get_visible_framebuffer() {
   std::vector<uint32_t> fb;
   {
     std::scoped_lock lock(fb_mutex);
@@ -282,8 +297,15 @@ void Display::repaint_if_pending() {
   if (brightness < 255) {
     dim_buffer(fb, brightness);
   }
+  return fb;
+}
 
-  SDL_UpdateTexture(texture, nullptr, fb.data(), LCD_WIDTH * static_cast<int>(sizeof(uint32_t)));
+bool Display::save_screenshot(const std::string &path) {
+  std::ofstream file(path, std::ios::binary);
+  file << "P6 " << LCD_WIDTH << ' ' << LCD_HEIGHT << " 255\n";
+  for (const uint32_t pixel : get_visible_framebuffer())
+    file << static_cast<char>(pixel >> 16) << static_cast<char>(pixel >> 8) << static_cast<char>(pixel);
+  return file.good();
 }
 
 void Display::on_quit() {
@@ -334,4 +356,42 @@ void Display::run_forever() {
   while (running) {
     loop();
   }
+}
+
+void Display::run_headless() {
+  pthread_setname_np(pthread_self(), "oled_main");
+  for (std::string line; std::getline(std::cin, line);) {
+    std::istringstream stream(line);
+    std::string command;
+    stream >> command;
+
+    if (command == "menu") {
+      call_notify_handler(SUBSYSTEM_GPIO, BUTTON_MENU);
+    } else if (command == "power") {
+      call_notify_handler(SUBSYSTEM_GPIO, BUTTON_POWER);
+    } else if (command == "hold-menu") {
+      call_notify_handler(SUBSYSTEM_GPIO, BUTTON_LONGMENU);
+    } else if (command == "hold-power") {
+      call_notify_handler(SUBSYSTEM_GPIO, BUTTON_LONGPOWER);
+    } else if (command == "sleep") {
+      int duration_ms = 0;
+      stream >> duration_ms;
+      std::this_thread::sleep_for(duration_ms * 1ms);
+    } else if (command == "screenshot") {
+      std::string path;
+      std::getline(stream >> std::ws, path);
+      if (!save_screenshot(path))
+        std::cerr << "Could not write " << path << '\n';
+    } else if (command == "quit") {
+      break;
+    } else {
+      std::cerr << "Unknown command: " << line << '\n';
+    }
+
+    // Other threads may be printing, too: write the whole line at once
+    std::cout.flush();
+    std::fputs("[headless] ok\n", stdout);
+    std::fflush(stdout);
+  }
+  on_quit();
 }

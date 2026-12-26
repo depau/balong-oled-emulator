@@ -7,6 +7,7 @@
 #include <memory>
 #include <mutex>
 #include <span>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -15,10 +16,11 @@
 #include "timer.h"
 
 class Display {
-  SDL_Window *window;
-  SDL_Renderer *renderer;
-  SDL_Texture *texture;
-  TTF_Font *font;
+  // All null in headless mode
+  SDL_Window *window = nullptr;
+  SDL_Renderer *renderer = nullptr;
+  SDL_Texture *texture = nullptr;
+  TTF_Font *font = nullptr;
 
   void timer_thread_loop();
   std::atomic_bool running = true;
@@ -39,9 +41,11 @@ class Display {
   void handle_keyevent(const SDL_Event &event);
   void repaint_if_pending();
   void on_quit();
+  std::vector<uint32_t> get_visible_framebuffer();
+  bool save_screenshot(const std::string &path);
 
 public:
-  Display();
+  explicit Display(bool headless = false);
   ~Display();
 
   void reset_display();
@@ -60,4 +64,15 @@ public:
 
   void loop();
   void run_forever();
+
+  /**
+   * Without a window, run the commands read from stdin, one per line, until it's closed:
+   * - menu, power, hold-menu, hold-power: press a button
+   * - sleep <ms>
+   * - screenshot <path>: save the screen as a PPM image
+   * - quit
+   *
+   * "[headless] ok" is printed after each one is complete.
+   */
+  void run_headless();
 };

@@ -36,7 +36,7 @@ public:
   [[nodiscard]] virtual int needs_ticks_per_second() const { return 0; }
 
   /**
-   * Tick function called at the rate specified by `needsTicksPerSecond`. The screen should
+   * Tick function called at the rate specified by `needs_ticks_per_second`. The screen should
    * re-render itself if necessary.
    *
    * @param controller_api The display controller API

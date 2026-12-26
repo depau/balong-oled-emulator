@@ -15,13 +15,18 @@ class loading_screen final : public iscreen {
   std::string text;
   size_t current_frame = 0;
 
-  image_descriptor_t *get_current_frame() const;
+  const image_descriptor_t &get_current_frame() const;
 
 public:
   static constexpr int FRAMES = 18;
   static constexpr int FPS = FRAMES * 2;
 
   loading_screen() = default;
+
+  /**
+   * @param on_keypress Called with the pressed button, i.e. to cancel the operation. Without it, keys are ignored.
+   * @param text The text shown next to the spinner
+   */
   explicit loading_screen(std::function<void(int)> &&on_keypress, const std::string &text = "") :
     on_keypress(std::move(on_keypress)), text(text) {}
 
@@ -31,13 +36,8 @@ public:
   void set_text(const std::string &new_text) { text = new_text; }
 
   void render(display_controller_api &controller_api) override {
-    // Clay keeps a pointer to it until the end of the layout
-    auto text_config = (Clay_TextElementConfig) {
-      .textColor = theme::COLOR_TEXT,
-      .fontId = controller_api.get_font(theme::FONT_NAME_TEXT, theme::FONT_SIZE_TEXT).value_or(0),
-      .fontSize = theme::FONT_SIZE_TEXT,
-      .textAlignment = CLAY_TEXT_ALIGN_CENTER,
-    };
+    auto text_config = ui_text_config(
+      controller_api, theme::FONT_SIZE_TEXT, theme::COLOR_TEXT, CLAY_TEXT_ALIGN_CENTER);
 
     Clay_BeginLayout();
     CLAY(CLAY_ID("Root"), {
@@ -54,13 +54,13 @@ public:
       },
       .backgroundColor = ui::theme::COLOR_SURFACE,
     }) {
-      const auto *frame = get_current_frame();
+      const image_descriptor_t &frame = get_current_frame();
       CLAY(CLAY_ID("LoadingSpinner"), {
         .layout = {
-          .sizing = UI_CLAY_IMAGE_SIZING(*frame),
+          .sizing = UI_CLAY_IMAGE_SIZING(frame),
         },
         .image = {
-          .imageData = UI_CLAY_IMAGE_DATA(*frame),
+          .imageData = UI_CLAY_IMAGE_DATA(frame),
         }
       });
       if (!text.empty())
@@ -71,12 +71,12 @@ public:
 
   [[nodiscard]] int needs_ticks_per_second() const override { return FPS; }
 
-  void tick(display_controller_api &controller_api, std::chrono::steady_clock::time_point now) override {
+  void tick(display_controller_api &controller_api, std::chrono::steady_clock::time_point) override {
     current_frame = (current_frame + 1) % FRAMES;
     render(controller_api);
   }
 
-  void handle_keypress(display_controller_api &controller_api, const int button) override {
+  void handle_keypress(display_controller_api &, const int button) override {
     if (on_keypress) {
       on_keypress(button);
     }

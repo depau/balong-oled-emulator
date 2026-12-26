@@ -19,24 +19,36 @@
 #include "ui/utils.hpp"
 
 namespace ui::screens {
+
+/**
+ * A scrollable list of actions. There must be at least one, since the "Back" button is a regular action.
+ */
 class menu_screen final : public iscreen {
 public:
-  using on_navigate_back_fn_t = actions::button::on_select_fn_t;
   using actions_vector_t = std::vector<std::unique_ptr<actions::iaction>>;
 
 private:
   actions_vector_t owned_actions;
   const actions_vector_t *actions;
   size_t active_entry = 0;
-  const std::string title = "Menu";
+  const std::string title;
 
   // Results of the measuring pass
   std::vector<float> entry_heights;
   float viewport_height = 0;
+  float content_height = 0;
 
   // Scroll position within the active entry, for entries that are taller than the screen
   float entry_scroll = 0;
   bool entry_has_more = false;
+
+  void next_entry() {
+    entry_scroll = 0;
+    const size_t original_entry = active_entry;
+    do {
+      active_entry = (active_entry + 1) % actions->size();
+    } while (!(*actions)[active_entry]->is_hoverable() && active_entry != original_entry);
+  }
 
   /**
    * Compute the scroll position that makes the active entry visible, sizing the page breaks so that they fill the
@@ -64,84 +76,33 @@ private:
       if (is_page_break)
         page_top = y;
     }
+    content_height = std::max(y, scroll + viewport_height);
     return scroll;
   }
 
-  void layout(display_controller_api &controller_api,
-              Clay_TextElementConfig &textCfg,
-              Clay_TextElementConfig &activeTextCfg,
-              Clay_TextElementConfig &disabledTextCfg,
-              Clay_TextElementConfig &titleTextCfg,
-              const Clay_BorderElementConfig &activeBorderCfg,
-              const Clay_BorderElementConfig &disabledActiveBorderCfg,
-              const float scroll = 0) const {
-    ROOT_ELEMENT(&controller_api, CLAY_TOP_TO_BOTTOM) {
-      if (controller_api.get_screen_height() > 64) {
-        ui_add_header(&controller_api, title, &titleTextCfg, scroll > 0, entry_has_more || active_entry + 1 < actions->size());
-      }
-
-      CLAY(CLAY_ID("ScrollLayout"), {
-        .layout = {
-          .sizing = { CLAY_SIZING_GROW(), CLAY_SIZING_GROW() },
-          .layoutDirection = CLAY_TOP_TO_BOTTOM,
-        },
-        .clip = {
-          .horizontal = false,
-          .vertical = true,
-          .childOffset = { .x = 0, .y = -scroll }
-        },
-      }) {
-        size_t index = 0;
-        for (const auto &action : *actions) {
-          Clay_ElementDeclaration element_config;
-          Clay_TextElementConfig *text_config;
-
-          if (index == active_entry && action->is_hoverable()) {
-            element_config = {
-              .layout = {
-                .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0) },
-                .padding = CLAY_PADDING_ALL(MENUENTRY_PADDING),
-              },
-              .backgroundColor = (action->is_enabled() && action->is_selectable()) ? theme::COLOR_ACTIVE_BACKGROUND : theme::COLOR_DISABLED_ACTIVE_BACKGROUND,
-              .border = (action->is_enabled() && action->is_selectable()) ? activeBorderCfg : disabledActiveBorderCfg,
-            };
-            text_config = action->is_enabled() ? &activeTextCfg : &disabledTextCfg;
-          } else {
-            element_config ={
-              .layout = {
-                .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0) },
-                .padding = CLAY_PADDING_ALL(MENUENTRY_PADDING),
-              },
-              .backgroundColor = action->is_enabled() ? theme::COLOR_BACKGROUND : theme::COLOR_DISABLED_BACKGROUND,
-            };
-            text_config = action->is_enabled() ? &textCfg : &disabledTextCfg;
-          }
-
-          if (is_a<actions::page_break>(&*action)) {
-            const float height = index < entry_heights.size() ? entry_heights[index] : 0;
-            element_config.layout.sizing.height = CLAY_SIZING_FIXED(height);
-          }
-
-          CLAY(CLAY_IDI("MenuEntry", static_cast<uint32_t>(index)), element_config) {
-            CLAY_TEXT(to_clay_string(action->get_text()), text_config);
-          }
-          index++;
-        }
-      }
-
-      if (controller_api.get_screen_height() > 64) {
-        const actions::iaction &active_action = *(*actions)[active_entry];
-        ui_add_footer(&titleTextCfg, true, active_action.is_selectable() && active_action.is_enabled());
-      }
-    }
+  /**
+   * Displays without room for the header show the scroll position in the right margin.
+   */
+  void add_scroll_bar(const float scroll) const {
+    const float bar_height = std::max(4.0f, viewport_height * viewport_height / content_height);
+    const float position = scroll / (content_height - viewport_height);
+    CLAY(CLAY_ID("ScrollBar"), {
+      .layout = { .sizing = { CLAY_SIZING_FIXED(2), CLAY_SIZING_FIXED(bar_height) } },
+      .backgroundColor = theme::COLOR_TEXT,
+      .floating = {
+        .offset = { .x = -1, .y = ROOT_PADDING_VERTICAL + position * (viewport_height - bar_height) },
+        .attachPoints = { .element = CLAY_ATTACH_POINT_RIGHT_TOP, .parent = CLAY_ATTACH_POINT_RIGHT_TOP },
+        .attachTo = CLAY_ATTACH_TO_PARENT,
+      },
+    }) {}
   }
 
 public:
   /**
    * Construct a new menu screen with the given list of options
    *
-   * @param actions The menu entries to display
-   * @param title The title of the menu
+   * @param actions The menu entries to display. They must outlive the screen.
+   * @param title The title of the menu, only shown on displays with enough room
    */
   explicit menu_screen(const actions_vector_t &actions, const std::string &title = "Menu") :
     actions(&actions), title(title) {}
@@ -150,7 +111,7 @@ public:
    * Construct a new menu screen that owns its options
    *
    * @param actions The menu entries to display
-   * @param title The title of the menu
+   * @param title The title of the menu, only shown on displays with enough room
    */
   explicit menu_screen(actions_vector_t &&actions, const std::string &title = "Menu") :
     owned_actions(std::move(actions)), actions(&owned_actions), title(title) {}
@@ -163,118 +124,96 @@ public:
     // The owner of the actions may have removed some of them
     if (active_entry >= actions->size())
       set_active_entry(0);
-    auto textCfg = (Clay_TextElementConfig) {
-      .textColor = ui::theme::COLOR_TEXT,
-      .fontId = controller_api.get_font(theme::FONT_NAME_TEXT, theme::FONT_SIZE_TEXT).value_or(0),
-      .fontSize = theme::FONT_SIZE_TEXT,
-      .letterSpacing = 0,
-      .lineHeight = 0,
-      .wrapMode = CLAY_TEXT_WRAP_WORDS,
-      .textAlignment = CLAY_TEXT_ALIGN_LEFT,
-    };
+    if (!(*actions)[active_entry]->is_hoverable())
+      next_entry();
 
-    auto activeTextCfg = (Clay_TextElementConfig) {
-      .textColor = ui::theme::COLOR_ACTIVE_TEXT,
-      .fontId = controller_api.get_font(theme::FONT_NAME_TEXT, theme::FONT_SIZE_TEXT).value_or(0),
-      .fontSize = theme::FONT_SIZE_TEXT,
-      .letterSpacing = 0,
-      .lineHeight = 0,
-      .wrapMode = CLAY_TEXT_WRAP_WORDS,
-      .textAlignment = CLAY_TEXT_ALIGN_LEFT,
-    };
+    const bool has_header = controller_api.get_screen_height() > 64;
+    auto text_config = ui_text_config(controller_api);
+    auto disabled_text_config = ui_text_config(controller_api, theme::FONT_SIZE_TEXT, theme::COLOR_DISABLED_TEXT);
+    auto title_text_config = ui_text_config(
+      controller_api, theme::FONT_SIZE_TEXT_SMALL, theme::COLOR_TEXT, CLAY_TEXT_ALIGN_CENTER);
 
-    auto disabledTextCfg = (Clay_TextElementConfig) {
-      .textColor = ui::theme::COLOR_DISABLED_ACTIVE_TEXT,
-      .fontId = controller_api.get_font(theme::FONT_NAME_TEXT, theme::FONT_SIZE_TEXT).value_or(0),
-      .fontSize = theme::FONT_SIZE_TEXT,
-      .letterSpacing = 0,
-      .lineHeight = 0,
-      .wrapMode = CLAY_TEXT_WRAP_WORDS,
-      .textAlignment = CLAY_TEXT_ALIGN_LEFT,
-    };
+    const auto layout = [&](const float scroll) {
+      const bool can_scroll_down = scroll + viewport_height < content_height;
 
-    auto titleTextCfg = (Clay_TextElementConfig) {
-      .textColor = ui::theme::COLOR_TEXT,
-      .fontId = controller_api.get_font(ui::theme::FONT_NAME_TEXT, ui::theme::FONT_SIZE_TEXT_SMALL).value_or(0),
-      .fontSize = ui::theme::FONT_SIZE_TEXT_SMALL,
-      .wrapMode = CLAY_TEXT_WRAP_WORDS,
-      .textAlignment = CLAY_TEXT_ALIGN_CENTER,
-    };
+      Clay_BeginLayout();
+      ROOT_ELEMENT(&controller_api, CLAY_TOP_TO_BOTTOM) {
+        if (has_header)
+          ui_add_header(&controller_api, title, &title_text_config, scroll > 0, can_scroll_down);
+        else if (scroll > 0 || can_scroll_down)
+          add_scroll_bar(scroll);
 
-    auto activeBorderCfg = (Clay_BorderElementConfig) {
-      .color = ui::theme::COLOR_ACTIVE_BORDER,
-      .width = { theme::BORDER_ACTIVE_PX,
-                 theme::BORDER_ACTIVE_PX,
-                 theme::BORDER_ACTIVE_PX,
-                 theme::BORDER_ACTIVE_PX,
-                 0 },
-    };
+        CLAY(CLAY_ID("ScrollLayout"), {
+          .layout = {
+            .sizing = { CLAY_SIZING_GROW(), CLAY_SIZING_GROW() },
+            .layoutDirection = CLAY_TOP_TO_BOTTOM,
+          },
+          .clip = {
+            .horizontal = false,
+            .vertical = true,
+            .childOffset = { .x = 0, .y = -scroll }
+          },
+        }) {
+          for (size_t i = 0; i < actions->size(); i++) {
+            const actions::iaction &action = *(*actions)[i];
+            Clay_ElementDeclaration element_config = {
+              .layout = {
+                .sizing = { CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0) },
+                .padding = CLAY_PADDING_ALL(MENUENTRY_PADDING),
+              },
+            };
+            if (i == active_entry && action.is_hoverable()) {
+              element_config.border = {
+                .color = action.is_enabled() && action.is_selectable() ? theme::COLOR_ACTIVE_BORDER
+                                                                       : theme::COLOR_DISABLED_ACTIVE_BORDER,
+                .width = CLAY_BORDER_OUTSIDE(1),
+              };
+            }
+            if (is_a<actions::page_break>(&action)) {
+              element_config.layout.sizing.height = CLAY_SIZING_FIXED(i < entry_heights.size() ? entry_heights[i] : 0);
+              element_config.layout.padding = {}; // it would be the minimum height
+            }
 
-    auto disabledActiveBorderCfg = (Clay_BorderElementConfig) {
-      .color = ui::theme::COLOR_DISABLED_ACTIVE_BORDER,
-      .width = { theme::BORDER_DISABLED_ACTIVE_PX,
-                 theme::BORDER_DISABLED_ACTIVE_PX,
-                 theme::BORDER_DISABLED_ACTIVE_PX,
-                 theme::BORDER_DISABLED_ACTIVE_PX,
-                 0 },
+            CLAY(CLAY_IDI("MenuEntry", static_cast<uint32_t>(i)), element_config) {
+              CLAY_TEXT(to_clay_string(action.get_text()), action.is_enabled() ? &text_config : &disabled_text_config);
+            }
+          }
+        }
+
+        if (has_header) {
+          const actions::iaction &action = *(*actions)[active_entry];
+          ui_add_footer(&title_text_config,
+                        actions->size() > 1 || entry_has_more,
+                        action.is_selectable() && action.is_enabled());
+        }
+      }
+      return Clay_EndLayout();
     };
 
     // Lay out once to measure the entries. The measures are only available after the layout is complete.
     entry_heights.clear();
-    Clay_BeginLayout();
-    layout(controller_api,
-           textCfg,
-           activeTextCfg,
-           disabledTextCfg,
-           titleTextCfg,
-           activeBorderCfg,
-           disabledActiveBorderCfg);
-    Clay_EndLayout();
-
+    layout(0);
     viewport_height = Clay_GetElementData(CLAY_ID("ScrollLayout")).boundingBox.height;
     for (size_t i = 0; i < actions->size(); i++)
       entry_heights.push_back(
         Clay_GetElementData(CLAY_IDI("MenuEntry", static_cast<uint32_t>(i))).boundingBox.height);
-    const float scroll = update_scroll();
 
     // Now lay out again with the correct scroll position
-    Clay_BeginLayout();
-    layout(controller_api,
-           textCfg,
-           activeTextCfg,
-           disabledTextCfg,
-           titleTextCfg,
-           activeBorderCfg,
-           disabledActiveBorderCfg,
-           scroll);
-    controller_api.clay_render(Clay_EndLayout());
+    controller_api.clay_render(layout(update_scroll()));
   }
 
-  void handle_keypress(display_controller_api &controller_api, int button) override {
-    switch (button) {
-    case BUTTON_MENU: {
-      if (entry_has_more) {
-        // Page through the long entry before moving on, keeping some overlap
+  void handle_keypress(display_controller_api &controller_api, const int button) override {
+    if (button == BUTTON_MENU) {
+      // Page through the long entries before moving on, keeping some overlap
+      if (entry_has_more)
         entry_scroll += viewport_height * 0.75f;
-        render(controller_api);
-        break;
-      }
-      entry_scroll = 0;
-      const auto original_entry = active_entry;
-      do {
-        active_entry = (active_entry + 1) % actions->size();
-      } while (!actions->at(active_entry)->is_hoverable() && active_entry != original_entry);
+      else
+        next_entry();
       render(controller_api);
-      break;
-    }
-    case BUTTON_POWER: {
+    } else if (button == BUTTON_POWER) {
       const auto &action = actions->at(active_entry);
       if (action->is_selectable() && action->is_enabled())
         action->select();
-      break;
-    }
-    default:
-      break;
     }
   }
 

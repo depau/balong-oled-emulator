@@ -11,7 +11,6 @@ add_executable(balong_oled_emulator
         src/main.cpp
         src/sdl_utils.cpp
         src/display.cpp
-        src/timer.cpp
 )
 target_include_directories(balong_oled_emulator PRIVATE
         "${COMMON_INCLUDE_DIR}"

@@ -1,7 +1,8 @@
-#include <cassert>
+#include <algorithm>
 #include <chrono>
 #include <iostream>
 #include <mutex>
+#include <pthread.h>
 #include <span>
 #include <vector>
 
@@ -10,7 +11,6 @@
 #include "hooked_functions.h"
 #include "hooks.h"
 #include "sdl_utils.h"
-#include "thread_name.h"
 
 using namespace std::chrono;
 using namespace std::chrono_literals;
@@ -61,12 +61,10 @@ Display::Display() : timer_thread([&] { timer_thread_loop(); }) {
 
 Display::~Display() {
   on_quit();
-
-  /// Leaking memory since I don't want to fix the SIGSEGV
-  // TTF_CloseFont(font);
-  // SDL_DestroyTexture(texture);
-  // SDL_DestroyRenderer(renderer);
-  // SDL_DestroyWindow(window);
+  TTF_CloseFont(font);
+  SDL_DestroyTexture(texture);
+  SDL_DestroyRenderer(renderer);
+  SDL_DestroyWindow(window);
 }
 
 void Display::reset_display() {
@@ -75,48 +73,26 @@ void Display::reset_display() {
   fill_gradient(rgb888_buffer, LCD_WIDTH, LCD_HEIGHT);
   draw_text(rgb888_buffer, LCD_WIDTH, LCD_HEIGHT, is_short_screen_mode() ? "128x64 OLED" : "128x128 LCD", font);
 
-  paint_rgb888(rgb888_buffer);
+  paint_rgb888(std::move(rgb888_buffer));
 }
 
 void Display::paint_bw1bit(const std::span<uint16_t> &buf) {
-  std::vector<uint32_t> rgb888_short_buffer(LCD_WIDTH * lcd_height);
-  convert_bw1bit_to_rgb888(buf, rgb888_short_buffer);
-
   // Center the drawn image into the larger buffer
-  std::vector<uint32_t> gradient(LCD_WIDTH * LCD_HEIGHT);
-  fill_gradient(gradient, LCD_WIDTH, lcd_height);
-
-  const ssize_t offset = LCD_HEIGHT / 2 - lcd_height / 2;
-
-  std::vector<uint32_t> rgb888_buffer;
-  rgb888_buffer.reserve(LCD_WIDTH * LCD_HEIGHT);
-
-  std::copy_n(gradient.begin(), offset * LCD_WIDTH, std::back_inserter(rgb888_buffer));
-  std::copy(rgb888_short_buffer.begin(), rgb888_short_buffer.end(), std::back_inserter(rgb888_buffer));
-  std::copy_n(gradient.begin(),
-              LCD_HEIGHT * LCD_HEIGHT - (offset + lcd_height) * LCD_WIDTH,
-              std::back_inserter(rgb888_buffer));
-
-  paint_rgb888(rgb888_buffer);
+  std::vector<uint32_t> rgb888_buffer(LCD_WIDTH * LCD_HEIGHT);
+  fill_gradient(rgb888_buffer, LCD_WIDTH, LCD_HEIGHT);
+  const std::vector<uint32_t> image = convert_bw1bit_to_rgb888(buf);
+  std::copy(image.begin(), image.end(), rgb888_buffer.begin() + (LCD_HEIGHT - lcd_height) / 2 * LCD_WIDTH);
+  paint_rgb888(std::move(rgb888_buffer));
 }
 
 void Display::paint_bgr565(const std::span<uint16_t> &buf) {
-  std::vector<uint32_t> rgb888_buffer(LCD_WIDTH * LCD_HEIGHT);
-  convert_bgr565_to_rgb888(buf, rgb888_buffer);
-  paint_rgb888(rgb888_buffer);
+  paint_rgb888(convert_bgr565_to_rgb888(buf));
 }
 
-// ReSharper disable once CppMemberFunctionMayBeConst
-void Display::paint_rgb888(const std::span<uint32_t> &buf) {
-  // ReSharper disable once CppTooWideScope
-  std::vector copy(buf.begin(), buf.end());
-  {
-    std::scoped_lock lock(fb_mutex);
-    const size_t new_fb_num = (current_framebuffer + 1) % FRAMEBUFFER_COUNT;
-    framebuffers[new_fb_num] = std::move(copy);
-    current_framebuffer = new_fb_num;
-    repaint_pending = true;
-  }
+void Display::paint_rgb888(std::vector<uint32_t> &&buf) {
+  std::scoped_lock lock(fb_mutex);
+  framebuffer = std::move(buf);
+  repaint_pending = true;
 }
 
 void Display::set_short_screen_mode(const bool enabled) {
@@ -146,7 +122,7 @@ void Display::set_short_screen_mode(const bool enabled) {
   lcd_refresh_screen(&notification_screen);
 
   // Schedule reset to clear out the black screen
-  schedule([&](void *) { reset_display(); }, FRAME_TIME_MS, false);
+  schedule([this] { reset_display(); }, FRAME_TIME_MS, false);
 }
 
 void Display::set_brightness(const uint8_t value) {
@@ -156,17 +132,16 @@ void Display::set_brightness(const uint8_t value) {
   }
 }
 
-uint32_t Display::schedule(timer::callback_t &&callback, const uint32_t interval_ms, const bool repeat, void *userptr) {
+uint32_t Display::schedule(timer::callback_t &&callback, const uint32_t interval_ms, const bool repeat) {
   std::scoped_lock lock(timers_mutex);
-  timers.emplace_back(std::move(callback), interval_ms, userptr, repeat);
-  const timer &new_timer = timers.back();
+  const uint32_t timer_id = timers.emplace_back(std::move(callback), interval_ms, repeat).get_id();
   std::push_heap(timers.begin(), timers.end(), timer::compare_deadlines_reverse);
   timer_debugf("emulator: scheduling timer: timer_id=%u, interval_ms=%u, repeat=%d\n",
-               new_timer.get_id(),
+               timer_id,
                interval_ms,
                repeat);
   timer_debugf("emulator: new front timer: timer_id=%u, size=%zu\n", timers.front().get_id(), timers.size());
-  return new_timer.get_id();
+  return timer_id;
 }
 
 bool Display::cancel(const uint32_t timer_id) {
@@ -180,13 +155,6 @@ bool Display::cancel(const uint32_t timer_id) {
     }
   }
   return false;
-}
-
-bool Display::cancel_all() {
-  std::scoped_lock lock(timers_mutex);
-  debugf("emulator: cancelling all timers: size=%zu\n", timers.size());
-  timers.clear();
-  return true;
 }
 
 void Display::dispatch_button(const int button_id) {
@@ -217,12 +185,12 @@ void Display::dispatch_button(const int button_id) {
   fill_gradient(rgb888_buf, LCD_WIDTH, LCD_HEIGHT);
   draw_text(rgb888_buf, LCD_WIDTH, LCD_HEIGHT, text, font);
 
-  paint_rgb888(rgb888_buf);
+  paint_rgb888(std::move(rgb888_buf));
 }
 
 void Display::timer_thread_loop() {
   debugf("emulator: timer thread started\n");
-  set_thread_name("oled_timer");
+  pthread_setname_np(pthread_self(), "oled_timer");
   while (running) {
     {
       std::unique_lock lock(timers_mutex);
@@ -302,14 +270,14 @@ void Display::handle_keyevent(const SDL_Event &event) {
   }
 }
 
-void Display::repaint_if_pending() const {
-  if (!repaint_pending)
+void Display::repaint_if_pending() {
+  if (!repaint_pending.exchange(false))
     return;
 
   std::vector<uint32_t> fb;
   {
     std::scoped_lock lock(fb_mutex);
-    fb = framebuffers[current_framebuffer];
+    fb = framebuffer;
   }
   if (brightness < 255) {
     dim_buffer(fb, brightness);
@@ -326,7 +294,8 @@ void Display::on_quit() {
 
 void Display::loop() {
   SDL_Event event;
-  while (SDL_WaitEventTimeout(&event, FRAME_TIME_MS)) {
+  // Only wait for the first event, so that a stream of them doesn't prevent repainting
+  for (int pending = SDL_WaitEventTimeout(&event, FRAME_TIME_MS); pending; pending = SDL_PollEvent(&event)) {
     if (event.type == SDL_QUIT) {
       on_quit();
     } else if (event.type == SDL_KEYDOWN || event.type == SDL_KEYUP) {
@@ -361,7 +330,7 @@ void Display::loop() {
 }
 
 void Display::run_forever() {
-  set_thread_name("oled_main");
+  pthread_setname_np(pthread_self(), "oled_main");
   while (running) {
     loop();
   }

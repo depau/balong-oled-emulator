@@ -2,6 +2,7 @@
 #include <SDL2/SDL_ttf.h>
 #include <iostream>
 #include <memory>
+#include <string>
 
 #include "display.h"
 #include "hooks.h"
@@ -10,11 +11,13 @@
 int main(int argc, char *argv[]) {
   bool is_short = false;
 
-  if (argc > 1 && std::string(argv[1]) == "--help") {
-    std::cout << "Usage: " << argv[0] << " --short\n";
-    return 0;
-  } else if (argc > 1 && std::string(argv[1]) == "--short") {
-    is_short = true;
+  if (argc > 1) {
+    is_short = std::string(argv[1]) == "--short";
+    if (!is_short) {
+      std::cout << "Usage: " << argv[0] << " [--short]\n"
+                << "  --short  Emulate a 128x64 monochrome OLED, instead of a 128x128 color LCD\n";
+      return std::string(argv[1]) != "--help";
+    }
   }
 
   setup_hooks();
@@ -33,6 +36,7 @@ int main(int argc, char *argv[]) {
   set_display(std::make_unique<Display>());
   get_display().set_short_screen_mode(is_short);
   get_display().run_forever();
+  set_display(nullptr);
 
   TTF_Quit();
   SDL_Quit();

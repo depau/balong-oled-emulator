@@ -8,8 +8,8 @@
 #include "hooked_functions.h"
 #include "hooks.h"
 
-std::unique_ptr<Display> display = nullptr;
-notify_handler_cb *hooked_notify_handler_async = nullptr;
+static std::unique_ptr<Display> display;
+static notify_handler_cb *hooked_notify_handler_async = nullptr;
 
 void set_display(std::unique_ptr<Display> &&value) {
   display = std::move(value);
@@ -75,7 +75,7 @@ osa_timer_create_ex(const uint32_t time, const uint32_t repeat, void (*callback)
          repeat,
          reinterpret_cast<void *>(callback),
          userptr);
-  return display->schedule(callback, static_cast<int>(time), repeat != 0, userptr);
+  return display->schedule([callback, userptr] { callback(userptr); }, time, repeat != 0);
 }
 
 uint32_t osa_timer_delete_ex(const uint32_t timer_id) {
@@ -87,7 +87,7 @@ uint32_t osa_get_msgQ_id(const uint32_t queue_id) {
 }
 
 uint32_t osa_msgQex_send(uint32_t queue, uint32_t *msg, uint32_t len, uint32_t) {
-  assert(len = 2 * sizeof(uint32_t));
+  assert(len == 2 * sizeof(uint32_t));
   if (msg[0] == UI_MENU_EXIT) {
     std::cout << "Got UI_MENU_EXIT message" << std::endl;
     // Trigger callback to hijack

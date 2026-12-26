@@ -1,7 +1,8 @@
+#include <array>
 #include <cstdlib>
 #include <cstring>
+#include <optional>
 
-#include "apps/app_api.h"
 #include "apps/app_api.hpp"
 #include "clay.hpp"
 #include "ui/utils.hpp"
@@ -17,20 +18,18 @@ struct matrix_text_entry {
 };
 
 class matrix_app {
-  static constexpr size_t SEQ_LEN = 20;
-  app_api_t controller_api = nullptr;
-  std::array<matrix_text_entry, SEQ_LEN> matrix_seq{};
+  app_api_t controller_api;
+  std::array<matrix_text_entry, 20> matrix_seq{};
   std::optional<uint32_t> tick_timer_id = std::nullopt;
 
   void tick() {
-    const size_t lcd_height = controller_api->get_screen_height();
-    const size_t lcd_width = controller_api->get_screen_width();
+    const int lcd_height = static_cast<int>(controller_api->get_screen_height());
+    const int lcd_width = static_cast<int>(controller_api->get_screen_width());
 
-    for (int i = 0; i < 20; i += 1) {
-      matrix_seq[i].y = (matrix_seq[i].y + matrix_seq[i].speed) % 256;
-      if (matrix_seq[i].y > lcd_height && matrix_seq[i].y < lcd_height + 15) {
-        matrix_seq[i].x = std::rand() % lcd_width;
-      }
+    for (matrix_text_entry &entry : matrix_seq) {
+      entry.y = (entry.y + entry.speed) % 256;
+      if (entry.y > lcd_height && entry.y < lcd_height + 15)
+        entry.x = std::rand() % lcd_width;
     }
 
     Clay_BeginLayout();
@@ -60,31 +59,20 @@ class matrix_app {
     controller_api->clay_render(Clay_EndLayout());
   }
 
-  void init() {
-    for (int i = 0; i < SEQ_LEN; i += 1) {
-      matrix_seq[i].x = std::rand() % 128;
-      matrix_seq[i].y = std::rand() % 128;
+public:
+  explicit matrix_app(const app_api_t controller_api) : controller_api(controller_api) {
+    for (matrix_text_entry &entry : matrix_seq) {
+      entry.x = std::rand() % 128;
+      entry.y = std::rand() % 128;
       const int len = 8 + std::rand() % 8;
-      for (int j = 0; j < 16; j += 1) {
-        if (j % 2 == 1) {
-          matrix_seq[i].str[j] = '\n';
-        } else {
-          if (j < len) {
-            matrix_seq[i].str[j] = ' ' + std::rand() % 15;
-          } else {
-            matrix_seq[i].str[j] = ' ';
-          }
-        }
+      for (int j = 0; j < 16; j += 2) {
+        entry.str[j] = static_cast<char>(j < len ? ' ' + std::rand() % 15 : ' ');
+        entry.str[j + 1] = '\n';
       }
-      matrix_seq[i].textConfig.textColor.g = std::rand() % 256;
-      matrix_seq[i].speed = 2 + std::rand() % 8;
+      entry.textConfig.textColor.g = static_cast<float>(std::rand() % 256);
+      entry.speed = 2 + std::rand() % 8;
     }
   }
-
-public:
-  matrix_app() { init(); }
-
-  explicit matrix_app(const app_api_t controller_api) : controller_api(controller_api) { init(); }
 
   void on_enter(app_api_t) {
     if (tick_timer_id.has_value())

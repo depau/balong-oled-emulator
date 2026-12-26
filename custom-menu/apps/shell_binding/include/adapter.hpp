@@ -1,81 +1,52 @@
 #pragma once
 
-#include <cassert>
-#include <cstring>
+#include <chrono>
 #include <optional>
 #include <string>
-#include <unistd.h>
+#include <vector>
 
-#include "apps/app_api.h"
 #include "apps/app_api.hpp"
 #include "debug.h"
 #include "ui/subprocess.hpp"
-#include "ui/screens/loading_screen.hpp"
 #include "ui/ui_session_app.hpp"
 
+/**
+ * A shell script running as an app. The script prints the contents of a menu and exits. It runs again, with the
+ * argument of the selected item, every time that one is selected.
+ */
 class shell_script_adapter : public ui::ui_session_app<shell_script_adapter> {
-  static constexpr std::chrono::steady_clock::duration TIMEOUT = 5000 * std::chrono::milliseconds(1);
+  static constexpr std::chrono::seconds TIMEOUT{ 5 };
+
+  app_api_t controller_api;
+  const std::string default_title;
+  const std::string shell_path;
 
   bool entered = false;
-  const std::string shell_path = "";
-  app_api_t controller_api;
-  const std::string orig_title = "Shell Script";
-  std::string title = orig_title;
-  ui::screens::menu_screen::actions_vector_t actions{};
-
-  std::chrono::steady_clock::time_point process_start_time{};
-  uint32_t poll_timer_id = 0;
   bool loading = false;
+  ui::screens::menu_screen::actions_vector_t actions;
+  size_t selected_entry = 0;
 
-  subprocess::process process{};
+  subprocess::process process;
+  std::chrono::steady_clock::time_point process_start_time;
+  uint32_t poll_timer_id = 0; // 0 when the script isn't running
 
-  void show_loading_screen() {
-    if (!loading) {
-      get_ui_session().replace_screen(std::make_unique<ui::screens::loading_screen>());
-      loading = true;
-    }
-  }
+  void show_loading_screen();
 
   void run_process(const std::optional<std::string> &arg = std::nullopt);
 
-  void on_action(const std::string &arg) {
-    // The menu remains visible for a moment while the previous action is running
-    if (poll_timer_id == 0)
-      run_process(arg);
-  }
+  void on_action(const std::string &arg);
 
-  void add_deferred_items(std::vector<std::string> &deferred_items);
+  void add_items(const std::vector<std::string> &items);
 
-  void parse_actions_from_stdout(const std::string &stdout_data);
+  /** Replace the actions with those printed by the script, returning the title of the menu. */
+  std::string parse_output(const std::string &output);
 
   void poll_process();
 
-  void shutdown_process();
-
 public:
-  shell_script_adapter() = default;
-
   explicit shell_script_adapter(const app_api_t controller_api, const std::string &title, const std::string &path) :
-    ui_session_app(controller_api), shell_path(path), controller_api(controller_api), orig_title(title), title(title) {
-    assert(controller_api != nullptr);
-  }
+    ui_session_app(controller_api), controller_api(controller_api), default_title(title), shell_path(path) {}
 
-  void setup(const app_api_t) { show_loading_screen(); }
-
-  void on_enter(const app_api_t) {
-    debugf("shell_script_binding: entering %s app\n", shell_path.c_str());
-    ui_session_app::on_enter(controller_api);
-    if (!entered && !process.is_alive()) {
-      run_process();
-      show_loading_screen();
-    }
-    entered = true;
-  }
-
-  void on_leave(const app_api_t) {
-    debugf("shell_script_binding: leaving %s app\n", shell_path.c_str());
-    ui_session_app::on_leave(controller_api);
-    shutdown_process();
-    entered = false;
-  }
+  void on_enter(app_api_t);
+  void on_leave(app_api_t);
 };

@@ -49,7 +49,7 @@ class lua_app : public ui::ui_session_app<lua_app> {
     function_t on_exit;
   };
 
-  app_api_t controller_api = nullptr;
+  app_api_t controller_api;
   std::string name;
   std::string path;
 
@@ -104,7 +104,6 @@ class lua_app : public ui::ui_session_app<lua_app> {
   static int gfx_image(lua_State *L);
 
 public:
-  lua_app() = default;
   explicit lua_app(const app_api_t controller_api, const std::string &name, const std::string &path) :
     ui_session_app(controller_api), controller_api(controller_api), name(name), path(path) {}
 

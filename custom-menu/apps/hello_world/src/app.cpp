@@ -22,10 +22,9 @@ class hello_world_app : public ui::ui_session_app<hello_world_app> {
                                              } };
 
 public:
-  hello_world_app() = default;
   explicit hello_world_app(const app_api_t controller_api) : ui_session_app(controller_api) {}
 
-  void setup(app_api_t controller_api) {
+  void setup(app_api_t) {
     // Set up menu screen demo menu
     menu_screen_demo_menu.emplace_back(
       std::make_unique<ui::actions::button>(GLYPH_ARROW_BACK " Back", [this] { get_ui_session().pop_screen(); }));
@@ -66,9 +65,8 @@ public:
       std::make_unique<ui::actions::radio>("Disabled Radio", "disabled_radio", demo_radio_group, false));
 
     // Set up main menu
-    main_menu.emplace_back(std::make_unique<ui::actions::button>(GLYPH_ARROW_BACK " Back", [controller_api] {
-      controller_api->goto_main_menu();
-    }));
+    main_menu.emplace_back(
+      std::make_unique<ui::actions::button>(GLYPH_ARROW_BACK " Back", [this] { get_ui_session().pop_screen(); }));
     main_menu.emplace_back(std::make_unique<ui::actions::button>("Menu screen demo", [this] {
       get_ui_session().push_screen(
         std::make_unique<ui::screens::menu_screen>(menu_screen_demo_menu, "Menu Screen Demo"));

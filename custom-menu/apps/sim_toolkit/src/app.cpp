@@ -27,7 +27,7 @@
  */
 class sim_toolkit_app : public ui::ui_session_app<sim_toolkit_app> {
   struct request {
-    enum class kind { MAIN_MENU, SELECT_ITEM, CONFIRM_TEXT, END_SESSION } type;
+    enum class kind { MAIN_MENU, SELECT_ITEM, CONFIRM_TEXT } type;
     int value = 0;
   };
 
@@ -65,8 +65,12 @@ class sim_toolkit_app : public ui::ui_session_app<sim_toolkit_app> {
   static inline std::mutex port_mutex;
 
   static constexpr auto ACKNOWLEDGE_TEXT = "AT^STGR=1,1,0,0";
+  /** Result 0 ends the session. It fails with +CME ERROR: 13 if the SIM isn't waiting for a choice from a submenu. */
+  static constexpr auto CLOSE_SUBMENU = "AT^STGR=6,1,0,0";
   /** The modem needs a moment after an answer: asking for the next screen too soon fails with +CME ERROR: 100 */
   static constexpr useconds_t SETTLE_TIME_US = 500000;
+  /** How many times to look for what a selection leads to, before going back to the main menu */
+  static constexpr int SELECTION_CHECKS = 4;
 
   app_api_t controller_api = nullptr;
   std::shared_ptr<at_session> session;
@@ -103,6 +107,31 @@ class sim_toolkit_app : public ui::ui_session_app<sim_toolkit_app> {
    * @return true if a text was acknowledged
    */
   static bool acknowledge_text(ui::at_client &port, std::string &text);
+
+  /**
+   * Make the SIM go back to its main menu, rather than leaving it waiting for an answer that will never come.
+   *
+   * @param text Set to the text that was pending, if there was one
+   */
+  static void end_session(ui::at_client &port, std::string &text) {
+    acknowledge_text(port, text);
+    if (port.command(CLOSE_SUBMENU).has_value())
+      usleep(SETTLE_TIME_US);
+  }
+
+  /** Release the SIM and the port. Must be called with the port locked. */
+  static void close(ui::at_client &port) {
+    if (!port.is_connected())
+      return;
+    std::string text;
+    end_session(port, text);
+    port.disconnect();
+  }
+
+  /** Whether the last command failed because the card refused a selection from its main menu */
+  static bool is_refused(const ui::at_client &port) {
+    return port.last_error() == "+CME ERROR: 16" || port.last_error() == "+CME ERROR: 163";
+  }
 
   /**
    * Tell the SIM what the user answered to the current screen.
@@ -143,16 +172,25 @@ class sim_toolkit_app : public ui::ui_session_app<sim_toolkit_app> {
     get_ui_session().replace_screen(make_loading_screen());
   }
 
-  /**  notice A text from the SIM to show above the menu, if not empty */
-  void show_menu(const stk::menu &menu, const std::string &notice);
+  void show_menu(const stk::menu &menu);
+
+  /**
+   * Show a text that was already acknowledged, then the menu. They can't share a screen: scrolling skips the info lines
+   * of the menu if there is something else above them.
+   */
+  void show_notice(const std::string &notice, const stk::menu &menu);
 
   void show_text(const std::string &text);
 
-  void show_error() {
+  /** @param refused Whether the card refused the selection. Reading the menu again wouldn't help. */
+  void show_error(const bool refused) {
     ui::screens::menu_screen::actions_vector_t actions;
     actions.emplace_back(std::make_unique<ui::actions::button>(GLYPH_ARROW_BACK " Back",
                                                                [this] { controller_api->goto_main_menu(); }));
-    if (++failures < MAX_FAILURES) {
+    if (refused) {
+      actions.emplace_back(std::make_unique<ui::actions::label>(
+        "The SIM card refused the selection. Turn the router off and on again"));
+    } else if (++failures < MAX_FAILURES) {
       actions.emplace_back(std::make_unique<ui::actions::label>("The SIM toolkit is not available"));
       actions.emplace_back(std::make_unique<ui::actions::button>(GLYPH_REFRESH " Try again", [this] {
         post_and_wait(request{ .type = request::kind::MAIN_MENU });
@@ -268,8 +306,8 @@ void sim_toolkit_app::drain(const ui::background_tasks::context &context, at_ses
       session.requests.pop_front();
     }
 
-    // Once the app is closed nobody is waiting for the results, but the SIM must still be told
-    if (context.stopped() && req.type != request::kind::END_SESSION)
+    // Once the app is closed nobody is waiting for the results
+    if (context.stopped())
       continue;
 
     if (!port.connect()) {
@@ -283,37 +321,49 @@ void sim_toolkit_app::drain(const ui::background_tasks::context &context, at_ses
 
     std::optional<command> result;
     std::string notice;
+    bool refused = false;
     switch (req.type) {
     case request::kind::MAIN_MENU:
-      acknowledge_text(port, notice);
+      end_session(port, notice);
       result = read_screen(context, session, { 0 });
       if (!result.has_value() && is_busy(port) && acknowledge_text(port, notice))
         result = read_screen(context, session, { 0 });
       break;
     case request::kind::SELECT_ITEM:
-      // Selecting an item usually leads to a submenu, sometimes to a text
-      if (answer(session, "AT^STGR=" + std::to_string(session.level) + ",1,1," + std::to_string(req.value), notice))
-        result = read_screen(context, session, { 6, 1, 0 });
+      if (!answer(session, "AT^STGR=" + std::to_string(session.level) + ",1,1," + std::to_string(req.value), notice)) {
+        refused = is_refused(port);
+        break;
+      }
+      // Selecting an item usually leads to a submenu, sometimes to a text. The main menu can always be read, so only
+      // do it once the card had enough time to send something else.
+      for (int i = 0; i < SELECTION_CHECKS && !result.has_value() && !context.stopped(); i++) {
+        if (i > 0)
+          usleep(SETTLE_TIME_US);
+        result = read_screen(context, session, { 6, 1 });
+        if (!result.has_value() && port.last_error().empty())
+          break; // The modem isn't answering at all
+      }
+      if (!result.has_value() && !port.last_error().empty())
+        result = read_screen(context, session, { 0 });
       break;
     case request::kind::CONFIRM_TEXT:
       // After a confirmed text the card goes back to its main menu
       if (answer(session, ACKNOWLEDGE_TEXT, notice))
         result = read_screen(context, session, { 0, 6 });
       break;
-    case request::kind::END_SESSION:
-      // Result 0 ends the session
-      port.command("AT^STGR=0,1,0");
-      break;
     }
     if (result.has_value())
       result->notice = std::move(notice);
 
-    context.post([this, result = std::move(result)] {
+    context.post([this, refused, result = std::move(result)] {
       if (result.has_value()) {
         failures = 0;
         switch (result->type) {
         case command::kind::MENU:
-          show_menu(result->menu, result->notice);
+          if (result->notice.empty())
+            show_menu(result->menu);
+          else
+            show_notice(result->notice, result->menu);
           return;
         case command::kind::TEXT:
           show_text(result->notice.empty() ? result->text : result->notice + "\n" + result->text);
@@ -322,12 +372,12 @@ void sim_toolkit_app::drain(const ui::background_tasks::context &context, at_ses
           break;
         }
       }
-      show_error();
+      show_error(refused);
     });
   }
 
   if (context.stopped())
-    port.disconnect();
+    close(port);
 }
 
 void sim_toolkit_app::on_enter(app_api_t) {
@@ -343,22 +393,26 @@ void sim_toolkit_app::on_enter(app_api_t) {
 void sim_toolkit_app::on_leave(app_api_t) {
   get_ui_session().on_leave();
   running = false;
-  // Closing the port talks to the modem, so it can't happen on this thread
+  // Closing the session talks to the modem, so it can't happen on this thread
   tasks.run([session = std::move(session)](const ui::background_tasks::context &) {
     const std::scoped_lock port_lock(port_mutex);
-    session->port.disconnect();
+    close(session->port);
   });
   tasks.stop();
 }
 
-void sim_toolkit_app::show_menu(const stk::menu &menu, const std::string &notice) {
+void sim_toolkit_app::show_notice(const std::string &notice, const stk::menu &menu) {
   ui::screens::menu_screen::actions_vector_t actions;
-  actions.emplace_back(std::make_unique<ui::actions::button>(GLYPH_ARROW_BACK " Back", [this] {
-    post(request{ .type = request::kind::END_SESSION });
-    controller_api->goto_main_menu();
-  }));
-  if (!notice.empty())
-    actions.emplace_back(std::make_unique<ui::actions::label>(notice));
+  actions.emplace_back(
+    std::make_unique<ui::actions::button>(GLYPH_ARROW_BACK " OK", [this, menu] { show_menu(menu); }));
+  actions.emplace_back(std::make_unique<ui::actions::label>(notice));
+  get_ui_session().replace_screen(std::make_unique<ui::screens::menu_screen>(std::move(actions), "SIM toolkit"));
+}
+
+void sim_toolkit_app::show_menu(const stk::menu &menu) {
+  ui::screens::menu_screen::actions_vector_t actions;
+  actions.emplace_back(std::make_unique<ui::actions::button>(GLYPH_ARROW_BACK " Back",
+                                                             [this] { controller_api->goto_main_menu(); }));
 
   if (menu.items.empty()) {
     actions.emplace_back(std::make_unique<ui::actions::label>("The menu is empty"));

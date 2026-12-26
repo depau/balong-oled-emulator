@@ -93,7 +93,7 @@ TEST(esim_manager, issue4_requests_ask_for_a_response) {
 TEST(esim_manager, client_detects_truncated_responses) {
   const auto modem = use_modem<esim_modem>();
   modem->chunk = 20;
-  modem->truncated_responses = 1;
+  modem->truncated_responses = 5;
   check(!error_of([] { (void) esim::card().get_profiles(); }).empty(), "a truncated list was accepted");
 }
 
@@ -230,4 +230,42 @@ TEST(esim_manager, issue4_failed_switch_is_not_a_success) {
   check(text.find("Bootstrap (on)") == std::string::npos, "it claims that the profile was switched: " + text);
   check(app.get(&esim_modem::enable_requests) <= 2, "it keeps asking to enable the profile");
   check_equal(app.get(&esim_modem::enabled), 0, "enabled profile");
+}
+
+TEST(esim_manager, binary_nicknames_are_ignored) {
+  const auto modem = use_modem<esim_modem>();
+  modem->nickname = { 'E', 'S', 'T', 'K', 1 };
+  check_equal(esim::card().get_profiles()[0].name, "Iliad", "name");
+  modem->nickname = { 'W', 'o', 'r', 'k' };
+  check(esim::card().get_profiles()[0].name.starts_with("Work"), "the real nicknames must be used");
+}
+
+TEST(esim_manager, profiles_with_the_same_name_can_be_told_apart) {
+  const auto modem = use_modem<esim_modem>();
+  modem->profiles = { "Iliad", "Roaming", "Roaming" };
+  const auto profiles = esim::card().get_profiles();
+  check_equal(profiles[0].name, "Iliad", "unique name");
+  check_equal(profiles[1].name, "Roaming 0010", "first duplicate");
+  check_equal(profiles[2].name, "Roaming 0020", "second duplicate");
+}
+
+TEST(esim_manager, dropped_responses_are_read_again) {
+  const auto modem = use_modem<esim_modem>();
+  modem->chunk = 60;
+  modem->truncated_responses = 4;
+  check_equal(esim::card().get_profiles().size(), 3u, "number of profiles");
+  check_equal(modem->opened_channels, 1, "opened channels");
+}
+
+TEST(esim_manager, switching_closes_the_toolkit_screens) {
+  for (const int screen : { 1, 6 }) {
+    esim_app app;
+    app.open();
+    app.modem->locked([&] { app.modem->toolkit_screen = screen; });
+    app.select("Bootstrap");
+    app.select("Enable profile");
+    app.wait_text("Bootstrap (on)");
+    check_equal(app.get(&esim_modem::toolkit_screen), 0, "screen still waiting");
+    check_equal(app.get(&esim_modem::loaded), 1, "profile used by the modem");
+  }
 }

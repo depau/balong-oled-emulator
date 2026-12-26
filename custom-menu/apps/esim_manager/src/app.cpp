@@ -136,6 +136,7 @@ std::vector<esim::profile> esim_manager_app::switch_profile(const context_t &con
   bool not_responding = false;
   {
     esim::card card;
+    card.close_toolkit_screen();
     try {
       card.enable_profile(profile);
     } catch (const esim::no_response &e) {
@@ -152,13 +153,22 @@ std::vector<esim::profile> esim_manager_app::switch_profile(const context_t &con
   for (int i = 0; i < checks && !context.stopped(); i++) {
     sleep(SWITCH_CHECK_INTERVAL_S);
     try {
-      auto profiles = esim::card().get_profiles();
+      esim::card card;
+      card.close_toolkit_screen();
+      auto profiles = card.get_profiles();
+      const std::string active_iccid = card.get_active_iccid();
       for (const esim::profile &current : profiles) {
-        if (current.id == profile.id && current.enabled)
-          return profiles;
+        if (current.id == profile.id && current.enabled) {
+          // The card already says so before the modem reloads the SIM
+          if (active_iccid.empty() || profile.iccid.empty() || active_iccid == profile.iccid)
+            return profiles;
+          continue;
+        }
         if (current.enabled)
           active_profile = current.name;
       }
+    } catch (const esim::incomplete_response &) {
+      // Still reloading
     } catch (const esim::not_responding &) {
       // One new session may help, but no more than that
       if (std::exchange(not_responding, true))

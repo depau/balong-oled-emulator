@@ -15,10 +15,10 @@ namespace esim {
 // The APDU header bytes that depend on what the modem and the card accept
 /** Class byte. Set it to 0x81-0x83 if the modem wants the channel number in it, rather than adding it by itself. */
 constexpr uint8_t CLA = 0x80;
-/** STORE DATA P1 of the last (or only) block. lpac uses 0x91. */
-constexpr uint8_t P1_LAST_BLOCK = 0x90;
-/** STORE DATA P1 of the blocks before the last one. lpac uses 0x11. */
-constexpr uint8_t P1_MORE_BLOCKS = 0x10;
+/** STORE DATA P1 of the last (or only) block. Bit 1 asks for a response: without it the card returns 6B00. */
+constexpr uint8_t P1_LAST_BLOCK = 0x91;
+/** STORE DATA P1 of the blocks before the last one */
+constexpr uint8_t P1_MORE_BLOCKS = 0x11;
 /** Maximum amount of data in a STORE DATA block */
 constexpr size_t BLOCK_SIZE = 120;
 /** Whether the card should ask the modem to reload the SIM after switching profile */
@@ -37,6 +37,11 @@ struct no_response : error {
 /** The card is refusing all eUICC commands. A new session may help, or a restart. */
 struct not_responding : error {
   using error::error;
+};
+
+/** The card dropped the rest of a response, which is common while the modem is reloading the SIM */
+struct incomplete_response : not_responding {
+  using not_responding::not_responding;
 };
 
 struct profile {
@@ -74,6 +79,12 @@ class card {
    */
   std::vector<uint8_t> request(const std::vector<uint8_t> &data);
 
+  /**
+   * Like `request`, but try again if the card drops the response. It must only be used for the requests that don't
+   * change anything.
+   */
+  std::vector<uint8_t> read(const std::vector<uint8_t> &data);
+
 public:
   card();
   ~card();
@@ -82,6 +93,15 @@ public:
   card &operator=(const card &) = delete;
 
   std::vector<profile> get_profiles();
+
+  /**
+   * Close the SIM toolkit screen that is waiting for the user, if any. Until then, or until it times out, the card
+   * doesn't ask the modem to reload the SIM, so the previous profile stays in use after a switch.
+   */
+  void close_toolkit_screen();
+
+  /** The ICCID of the profile that the modem is using, empty if unknown. After a switch it changes with the reload. */
+  std::string get_active_iccid();
 
   /**
    * Ask the card to enable a profile, disabling the current one. The card may only apply the change later, after the

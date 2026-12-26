@@ -215,6 +215,12 @@ public:
   std::string error;
   int opened_channels = 0;
   int enable_requests = 0;
+  /** SIM toolkit command that is waiting for the user: 1 is a text, 6 a submenu. It delays the reload of the SIM. */
+  int toolkit_screen = 0;
+  /** The profile used by the modem, that changes when it reloads the SIM */
+  int loaded = 0;
+  /** What the ESTKme cards store as the nickname of all profiles, if not empty */
+  bytes nickname;
   /** Commands with a length that doesn't count the hex digits */
   int wrong_lengths = 0;
 
@@ -231,6 +237,18 @@ protected:
       channels[opened_channels] = out_of_sync_channels > 0;
       out_of_sync_channels = std::max(out_of_sync_channels - 1, 0);
       return { { "+CCHO: " + std::to_string(opened_channels), "OK" } };
+    }
+
+    if (command == "AT^STGI?")
+      return { { "^STGI: " + std::to_string(toolkit_screen) + ", 0", "OK" } };
+    if (toolkit_screen != 0 && command == "AT^STGR=" + std::to_string(toolkit_screen) + ",1,0,0") {
+      toolkit_screen = 0;
+      return OK;
+    }
+    if (command == "AT^ICCID?") {
+      if (toolkit_screen == 0)
+        loaded = enabled;
+      return { { "^ICCID: 893901000000000000" + std::to_string(loaded) + "0", "OK" } };
     }
 
     int channel = 0, end = 0;
@@ -310,6 +328,7 @@ private:
                       tlv("E3",
                           join({ tlv("5A", { 0x98, 0x93, 0x10, 0, 0, 0, 0, 0, 0, static_cast<uint8_t>(i) }),
                                  tlv("9F70", { static_cast<uint8_t>(static_cast<int>(i) == enabled) }),
+                                 nickname.empty() ? bytes{} : tlv("90", nickname),
                                  tlv("91", { provider.begin(), provider.end() }),
                                  tlv("92", { profiles[i].begin(), profiles[i].end() }) })) });
       }

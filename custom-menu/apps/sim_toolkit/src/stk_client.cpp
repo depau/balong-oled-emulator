@@ -132,14 +132,20 @@ std::optional<menu> parse_menu(const std::vector<std::string> &lines) {
     item entry;
     entry.index = atoi(line.c_str() + colon + 1);
 
-    // The card uses high item numbers for on-screen chrome: 241/242 are page markers,
-    // dropped so the app can draw its own controls. 240 is a read-only info line
-    // (e.g. the ICCID on a profile-info screen), kept as a plain label.
-    if (entry.index == 241 || entry.index == 242)
+    // The card uses high item numbers for on-screen chrome. 242 is the page number, i.e. "(1/2)".
+    if (entry.index == 242)
       continue;
-    entry.is_label = entry.index >= 240;
 
     entry.text = decode_text(line.substr(quote1 + 1));
+
+    // 241 goes to the next page. 240 goes to the previous one, but it's also used for the read-only info lines
+    // (e.g. the ICCID on a profile-info screen), kept as plain labels.
+    if (entry.index == 241)
+      entry.text = "Next page";
+    else if (entry.index == 240 && entry.text == "<<")
+      entry.text = "Previous page";
+    else
+      entry.is_label = entry.index >= 240;
 
     if (entry.index == 0)
       result.title = std::move(entry.text);

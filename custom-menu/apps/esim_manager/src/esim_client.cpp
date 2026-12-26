@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
+#include <map>
 #include <optional>
 #include <span>
 
@@ -14,6 +15,8 @@ using bytes_view = std::span<const uint8_t>;
 static constexpr auto ISD_R_AID = "A0000005591010FFFFFFFF8900000100";
 static constexpr int APDU_TIMEOUT_MS = 30000;
 static constexpr size_t MAX_RESPONSE_SIZE = 256 * 1024;
+/** While the modem is searching for a network it often uses the card, making it drop the responses */
+static constexpr int READ_ATTEMPTS = 5;
 
 static std::string to_hex(const bytes_view data) {
   std::string hex;
@@ -100,7 +103,8 @@ static std::string to_text(const bytes_view value) {
 static std::string describe_modem_error(const std::string &line) {
   // The code follows "+CME ERROR:", but it may also be a verbose message
   const size_t colon = line.find(':');
-  switch (colon == std::string::npos ? -1 : atoi(line.c_str() + colon + 1)) {
+  const int code = colon == std::string::npos ? -1 : atoi(line.c_str() + colon + 1);
+  switch (code) {
   case 3:
     return "The modem does not allow this operation (CME 3)";
   case 10:
@@ -111,8 +115,10 @@ static std::string describe_modem_error(const std::string &line) {
     return "The modem rejected a malformed command (CME 50)";
   case 100:
     return "The eSIM session is not available (CME 100)";
+  case 716:
   case 717:
-    return "The SIM card needs a reset, restart the router (CME 717)";
+    // The modem can't open a channel to any application of the card. It also happens while the SIM is reloading.
+    return "The card is refusing eSIM commands. Restart the router and try again (CME " + std::to_string(code) + ")";
   default:
     return "Modem error: " + line;
   }
@@ -226,16 +232,19 @@ bytes card::request(const bytes &data) {
 
     unsigned status_word = transmit(apdu, response);
     // 61xx: more data available, read it with GET RESPONSE
-    while (status_word >> 8 == 0x61 && response.size() < MAX_RESPONSE_SIZE)
+    while (status_word >> 8 == 0x61 && response.size() < MAX_RESPONSE_SIZE) {
+      const size_t received = response.size();
       status_word = transmit({ CLA, 0xC0, 0x00, 0x00, static_cast<uint8_t>(status_word) }, response);
+      // The card forgets the rest of the response if the modem sends it something else in the meantime
+      if (response.size() == received && status_word == 0x9000)
+        throw incomplete_response("The card stopped sending its data. Try again");
+    }
 
-    // All commands get these after the profile was switched from the card's own SIM toolkit menu
     if (status_word == 0x6B00 || status_word == 0x6881) {
-      char message[160];
+      char message[128];
       snprintf(message,
                sizeof(message),
-               "The card is not responding to eSIM commands (%04X). The profile may have been switched outside this "
-               "app. Restart the router and try again",
+               "The card is refusing eSIM commands (%04X). Restart the router and try again",
                status_word);
       throw not_responding(message);
     }
@@ -244,6 +253,17 @@ bytes card::request(const bytes &data) {
       throw error(describe_status_word(status_word));
   }
   return response;
+}
+
+bytes card::read(const bytes &data) {
+  for (int attempt = 1;; attempt++) {
+    try {
+      return request(data);
+    } catch (const incomplete_response &) {
+      if (attempt == READ_ATTEMPTS)
+        throw;
+    }
+  }
 }
 
 static profile parse_profile(bytes_view data) {
@@ -269,7 +289,9 @@ static profile parse_profile(bytes_view data) {
       result.enabled = to_integer(value) == 1;
       break;
     case 0x90:
-      nickname = to_text(value);
+      // The ESTKme cards keep their own binary data here, that isn't meant to be displayed
+      if (std::none_of(value.begin(), value.end(), [](const uint8_t c) { return c < ' '; }))
+        nickname = to_text(value);
       break;
     case 0x91:
       result.provider = to_text(value);
@@ -292,7 +314,8 @@ static profile parse_profile(bytes_view data) {
 }
 
 std::vector<profile> card::get_profiles() {
-  const bytes response = request({ 0xBF, 0x2D, 0x00 });
+  // Only ask for the tags read by parse_profile: the icons would make the response several times longer
+  const bytes response = read({ 0xBF, 0x2D, 0x09, 0x5C, 0x07, 0x5A, 0x4F, 0x9F, 0x70, 0x90, 0x91, 0x92 });
   const bytes_view body = expect_tlv(response, 0xBF2D);
   if (const auto code = find_tlv(body, 0x81))
     throw error("The eSIM could not list the profiles (" + std::to_string(to_integer(*code)) + ")");
@@ -305,7 +328,33 @@ std::vector<profile> card::get_profiles() {
     if (tag == 0xE3)
       profiles.push_back(parse_profile(value));
   }
+
+  // Tell apart the profiles with the same name
+  std::map<std::string, int> names;
+  for (const profile &profile : profiles)
+    names[profile.name]++;
+  for (profile &profile : profiles) {
+    if (names[profile.name] > 1 && profile.iccid.size() > 4)
+      profile.name += " " + profile.iccid.substr(profile.iccid.size() - 4);
+  }
   return profiles;
+}
+
+void card::close_toolkit_screen() {
+  const auto lines = port.command("AT^STGI?");
+  if (!lines.has_value())
+    return;
+  // The reply is the type of the pending command: 1 is a text, 6 a submenu. Result 0 closes them.
+  const int type = atoi(find_reply(*lines, "^STGI:").value_or("").c_str());
+  if (type == 1 || type == 6)
+    port.command("AT^STGR=" + std::to_string(type) + ",1,0,0");
+}
+
+std::string card::get_active_iccid() {
+  const auto lines = port.command("AT^ICCID?");
+  const std::string iccid = lines.has_value() ? find_reply(*lines, "^ICCID:").value_or("") : "";
+  const size_t start = std::min(iccid.find_first_not_of(' '), iccid.size());
+  return iccid.substr(start, iccid.find_first_not_of("0123456789", start) - start);
 }
 
 void card::enable_profile(const profile &profile) {
@@ -323,10 +372,10 @@ void card::enable_profile(const profile &profile) {
 
 card_info card::get_info() {
   card_info info;
-  const bytes eid = request({ 0xBF, 0x3E, 0x03, 0x5C, 0x01, 0x5A });
+  const bytes eid = read({ 0xBF, 0x3E, 0x03, 0x5C, 0x01, 0x5A });
   info.eid = to_hex(expect_tlv(expect_tlv(eid, 0xBF3E), 0x5A));
 
-  const bytes response = request({ 0xBF, 0x22, 0x00 });
+  const bytes response = read({ 0xBF, 0x22, 0x00 });
   const bytes_view info2 = expect_tlv(response, 0xBF22);
   if (const auto version = find_tlv(info2, 0x83); version.has_value() && version->size() == 3) {
     info.firmware =

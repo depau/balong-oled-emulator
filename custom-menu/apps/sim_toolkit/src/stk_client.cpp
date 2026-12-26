@@ -140,11 +140,12 @@ std::optional<menu> parse_menu(const std::vector<std::string> &lines) {
 
     // 241 goes to the next page. 240 goes to the previous one, but it's also used for the read-only info lines
     // (e.g. the ICCID on a profile-info screen), kept as plain labels.
+    // 255 is eSTKme's own back entry (">X<"): it stays selectable, so the card can handle its own navigation.
     if (entry.index == 241)
       entry.text = "Next page";
     else if (entry.index == 240 && entry.text == "<<")
       entry.text = "Previous page";
-    else
+    else if (entry.index != ITEM_SIM_BACK)
       entry.is_label = entry.index >= 240;
 
     if (entry.index == 0)

@@ -175,6 +175,12 @@ private:
       page = item == 241 ? 2 : 1;
       return OK;
     }
+    // Selecting the card's own back entry (">X<") leaves the current menu. At the main menu it stays there.
+    if (item == 255) {
+      level = level == 0 ? 0 : (level == 2 ? 1 : 0);
+      page = 1;
+      return OK;
+    }
     if (level == 0 && item == static_cast<int>(MAIN_ITEMS.size())) {
       pending = ABOUT_TEXT; // it only shows a text
       return OK;

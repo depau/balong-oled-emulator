@@ -46,10 +46,18 @@ TEST(sim_toolkit, menus_are_parsed) {
     indices.push_back(item.index);
   }
   check_equal(buttons,
-              std::vector<std::string>{ "<#> Bootstrap", "< > Firsty", "< > Speedtest Trave", "< > BetterRoaming",
-                                        "< > BetterRoaming", "Next page" },
+              std::vector<std::string>{ ">X<", "<#> Bootstrap", "< > Firsty", "< > Speedtest Trave",
+                                        "< > BetterRoaming", "< > BetterRoaming", "Next page" },
               "items");
-  check(indices == std::vector{ 1, 2, 3, 4, 5, 241 }, "wrong indices");
+  check(indices == std::vector{ 255, 1, 2, 3, 4, 5, 241 }, "wrong indices");
+}
+
+TEST(sim_toolkit, the_cards_own_back_entry_stays_selectable) {
+  const auto menu = stk::parse_menu(stk_modem::SUBMENU);
+  const auto back = std::find_if(menu->items.begin(), menu->items.end(),
+                                 [](const stk::item &item) { return item.index == stk::ITEM_SIM_BACK; });
+  check(back != menu->items.end(), "no back entry in the menu");
+  check(!back->is_label, "the card's back entry must not be an info line");
 }
 
 TEST(sim_toolkit, previous_page_is_not_an_info_line) {
@@ -175,13 +183,23 @@ TEST(sim_toolkit, submenu_pages_can_be_changed) {
 TEST(sim_toolkit, leaving_ends_the_session) {
   stk_app app;
   app.open();
-  app.open_submenu();
   app.select("Back");
   check(!app.active, "the app did not close");
   app.wait_port_closed();
   check_equal(app.modem->level, 0, "level of the card");
   app.open();
   app.open_submenu();
+}
+
+TEST(sim_toolkit, the_cards_back_entry_climbs_instead_of_leaving) {
+  stk_app app;
+  app.open();
+  app.open_submenu();
+  app.select("Back");
+  app.wait_menu("ESTKme"); // the main menu of the card, not the menu of the router
+  check(app.active, "the app must stay open");
+  // The card is back at its main menu, so a further Back still leaves it
+  app.wait_selections({ { 0, 1 }, { 1, 255 } });
 }
 
 TEST(sim_toolkit, missing_port_is_an_error) {
@@ -244,7 +262,9 @@ TEST(sim_toolkit, issue2_leaving_does_not_leave_the_session_busy) {
   app.modem->pushes_text = true;
   app.open();
   app.open_submenu();
-  app.select("Back");
+  app.select("Back"); // back to the main menu of the card, along with the text it pushed
+  app.wait_menu("ESTKme");
+  app.select("Back"); // that Back has no back entry, so it leaves
   app.wait_port_closed();
   check(!app.is_text_pending(), "the text is still pending");
 }
@@ -267,6 +287,21 @@ TEST(sim_toolkit, issue3_every_screen_has_an_exit) {
       app.wait_text(stk_modem::ABOUT_TEXT);
       app.press(BUTTON_POWER);
       app.wait_menu("ESTKme");
+    }
+    // The card's own back entries climb one level at a time, until its main menu, where Back leaves the app
+    const int climbs = depth == 3 ? 0 : depth; // the text screen goes back to the main menu on its own
+    for (int back = 0; back < climbs; back++) {
+      // The loading screen also has a Back button, and pressing it exits the app, so wait for the real menu first
+      app.wait([&] {
+        return app.screen.selected != "Loading" && (app.screen.selected == "Back" || app.screen.selected == "OK");
+      }, "a menu to climb from");
+      app.select(app.screen.selected == "OK" ? "OK" : "Back");
+      app.wait_text("Loading");
+      app.wait([&] { return !app.screen.text.contains("Loading"); }, "the next menu after climbing back");
+    }
+    if (climbs > 0) {
+      app.wait([&] { return app.has_received("AT^STGR=6,1,1,255"); }, "the back entry to be sent to the card");
+      check(app.active, "the app did not stay open");
     }
     app.select("Back");
     check(!app.active, "the app did not close");

@@ -212,6 +212,11 @@ def navigate_sim_toolkit(emulator):
     emulator.expect("Bootstrap")
     emulator.select("<#> Bootstrap")
     emulator.expect("ICCID")
+    # The card's back entries climb out of its submenus; Back leaves the app only at the main menu
+    emulator.select("Back")
+    emulator.expect("Profiles")
+    emulator.select("Back")
+    emulator.expect("ESTKme")
     emulator.select("Back")
     emulator.expect("Main menu")
 

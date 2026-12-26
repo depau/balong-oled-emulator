@@ -33,6 +33,9 @@ struct notification {
   static std::optional<notification> parse(const std::string &line);
 };
 
+/** The eSTKme applet uses item 255 as its own back entry (">X<"); selecting it lets the card navigate back. */
+constexpr int ITEM_SIM_BACK = 255;
+
 /**
  * Decode the text of a ^STGI item, which is a hex string. It may be plain bytes or UTF-16.
  */

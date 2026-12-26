@@ -411,8 +411,18 @@ void sim_toolkit_app::show_notice(const std::string &notice, const stk::menu &me
 
 void sim_toolkit_app::show_menu(const stk::menu &menu) {
   ui::screens::menu_screen::actions_vector_t actions;
-  actions.emplace_back(std::make_unique<ui::actions::button>(GLYPH_ARROW_BACK " Back",
-                                                             [this] { controller_api->goto_main_menu(); }));
+  // If the card offers its own back entry, leave the navigation to it: on eSTKme the applet whose menu is showing
+  // gets unmounted when the custom menu exits from its submenu, and nothing but a re-open brings it back.
+  const bool has_sim_back = std::any_of(menu.items.begin(), menu.items.end(), [](const stk::item &item) {
+    return item.index == stk::ITEM_SIM_BACK;
+  });
+  if (has_sim_back)
+    actions.emplace_back(std::make_unique<ui::actions::button>(
+      GLYPH_ARROW_BACK " Back",
+      [this, menu] { post_and_wait(request{ request::kind::SELECT_ITEM, stk::ITEM_SIM_BACK }); }));
+  else
+    actions.emplace_back(std::make_unique<ui::actions::button>(GLYPH_ARROW_BACK " Back",
+                                                               [this] { controller_api->goto_main_menu(); }));
 
   if (menu.items.empty()) {
     actions.emplace_back(std::make_unique<ui::actions::label>("The menu is empty"));
@@ -422,6 +432,9 @@ void sim_toolkit_app::show_menu(const stk::menu &menu) {
         actions.emplace_back(std::make_unique<ui::actions::label>(item.text, false));
         continue;
       }
+      // The card's own back entry is already the Back button on top
+      if (item.index == stk::ITEM_SIM_BACK)
+        continue;
       actions.emplace_back(std::make_unique<ui::actions::button>(
         item.text,
         [this, index = item.index] { post_and_wait(request{ request::kind::SELECT_ITEM, index }); },

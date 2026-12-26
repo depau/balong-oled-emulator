@@ -111,9 +111,19 @@ protected:
     if (sscanf(command.c_str(), "AT^STGI=%d,0%n", &type, &end) == 1 && matches())
       return query(type);
 
-    if (command == "AT^STGR=1,1,0,0") {
+    // The app answers a text with the text's own qualifier, with an empty trailing text argument
+    end = 0;
+    int qualifier = 0, acknowledged = 0, spare = 0;
+    if (sscanf(command.c_str(), "AT^STGR=1,%d,%d,%d%n", &qualifier, &acknowledged, &spare, &end) >= 2 &&
+        end == static_cast<int>(command.size())) {
       if (pending.empty())
         return CME_NOT_WAITING;
+      if (qualifier != 4) {
+        // A wrong qualifier ends the session, like a consent text acknowledged as a plain display
+        pending.clear();
+        level = 0;
+        return OK;
+      }
       pending.clear();
       return OK;
     }

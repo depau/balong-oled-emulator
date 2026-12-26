@@ -27,7 +27,7 @@
  */
 class sim_toolkit_app : public ui::ui_session_app<sim_toolkit_app> {
   struct request {
-    enum class kind { MAIN_MENU, SELECT_ITEM, CONFIRM_TEXT } type;
+    enum class kind { MAIN_MENU, SELECT_ITEM, CONFIRM_TEXT, BACK } type;
     int value = 0;
   };
 
@@ -38,6 +38,12 @@ class sim_toolkit_app : public ui::ui_session_app<sim_toolkit_app> {
     std::string text;
     /** A text that was pending when the SIM was asked for something else */
     std::string notice;
+    /**
+     * The qualifier of the last text, from the tail of its ^STGI line (",<qualifier>,0"). ^STGR must repeat it:
+     * with a different qualifier the card refuses or misinterprets the answer, e.g. a consent text with
+     * qualifier 4 acknowledged as qualifier 1 ends the session instead of showing the next screen.
+     */
+    int qualifier = 1;
   };
 
   /**
@@ -52,6 +58,8 @@ class sim_toolkit_app : public ui::ui_session_app<sim_toolkit_app> {
      * ^STGR takes the same number. The type in the reply lines is unrelated: the main menu may have any.
      */
     int level = 0;
+    /** The qualifier of the text currently on screen, if it is one */
+    int qualifier = 1;
     /** The raw lines of the current screen */
     std::vector<std::string> screen;
 
@@ -64,7 +72,10 @@ class sim_toolkit_app : public ui::ui_session_app<sim_toolkit_app> {
   /** Held by the worker that is using the AT port, which can't serve two sessions at the same time */
   static inline std::mutex port_mutex;
 
-  static constexpr auto ACKNOWLEDGE_TEXT = "AT^STGR=1,1,0,0";
+  /** Answer a text screen: ^STGR=<type 1>,<the text's qualifier>,<yes 1>,<no text> */
+  static std::string acknowledge_command(const int qualifier) {
+    return "AT^STGR=1," + std::to_string(qualifier) + ",1,0";
+  }
   /** Result 0 ends the session. It fails with +CME ERROR: 13 if the SIM isn't waiting for a choice from a submenu. */
   static constexpr auto CLOSE_SUBMENU = "AT^STGR=6,1,0,0";
   /** The modem needs a moment after an answer: asking for the next screen too soon fails with +CME ERROR: 100 */
@@ -76,6 +87,8 @@ class sim_toolkit_app : public ui::ui_session_app<sim_toolkit_app> {
   std::shared_ptr<at_session> session;
   ui::background_tasks tasks;
   bool running = false;
+  /** The level of the menu on screen, 0 being the main menu of the card (only read by the UI thread) */
+  int menu_level = 0;
 
   static constexpr int MAX_FAILURES = 3;
   /** Consecutive failures, also counting the previous times the app was opened */
@@ -228,6 +241,9 @@ std::optional<sim_toolkit_app::command> sim_toolkit_app::classify(const int leve
       const size_t quote = line.find('"');
       if (quote == std::string::npos)
         continue;
+      const size_t quote_end = line.find('"', quote + 1);
+      if (quote_end != std::string::npos && line.size() > quote_end + 1)
+        result.qualifier = atoi(line.c_str() + quote_end + 2); // the character right after the quote is a comma
       result.type = command::kind::TEXT;
       result.text = stk::decode_text(line.substr(quote + 1));
       return result;
@@ -251,6 +267,8 @@ std::optional<sim_toolkit_app::command> sim_toolkit_app::read_screen(const ui::b
     if (auto result = classify(level, *lines)) {
       session.level = level;
       session.screen = std::move(*lines);
+      if (result->type == command::kind::TEXT)
+        session.qualifier = result->qualifier;
       return result;
     }
   }
@@ -265,11 +283,14 @@ bool sim_toolkit_app::acknowledge_text(ui::at_client &port, std::string &text) {
       }))
     return false;
 
+  int qualifier = 1;
   if (const auto lines = port.command("AT^STGI=1,0")) {
-    if (const auto result = classify(1, *lines))
+    if (const auto result = classify(1, *lines)) {
       text = result->text;
+      qualifier = result->qualifier;
+    }
   }
-  if (!port.command(ACKNOWLEDGE_TEXT).has_value())
+  if (!port.command(acknowledge_command(qualifier)).has_value())
     return false;
   usleep(SETTLE_TIME_US);
   return true;
@@ -347,24 +368,33 @@ void sim_toolkit_app::drain(const ui::background_tasks::context &context, at_ses
         result = read_screen(context, session, { 0 });
       break;
     case request::kind::CONFIRM_TEXT:
-      // After a confirmed text the card goes back to its main menu
-      if (answer(session, ACKNOWLEDGE_TEXT, notice))
+      // After a confirmed text the card usually goes back to a menu, sometimes to another text
+      if (answer(session, acknowledge_command(session.qualifier), notice))
+        result = read_screen(context, session, { 0, 6, 1 });
+      break;
+    case request::kind::BACK:
+      // ^STGR=6,1,0,0 closes the whole submenu, landing on the main menu of the card
+      if (session.level == 0 || port.command(CLOSE_SUBMENU).has_value()) {
+        usleep(SETTLE_TIME_US);
         result = read_screen(context, session, { 0, 6 });
+      }
       break;
     }
     if (result.has_value())
       result->notice = std::move(notice);
 
-    context.post([this, refused, result = std::move(result)] {
+    context.post([this, level = session.level, refused, result = std::move(result)] {
       if (result.has_value()) {
         failures = 0;
         switch (result->type) {
-        case command::kind::MENU:
+        case command::kind::MENU: {
+          menu_level = level;
           if (result->notice.empty())
             show_menu(result->menu);
           else
             show_notice(result->notice, result->menu);
           return;
+        }
         case command::kind::TEXT:
           show_text(result->notice.empty() ? result->text : result->notice + "\n" + result->text);
           return;
@@ -417,10 +447,17 @@ void sim_toolkit_app::show_menu(const stk::menu &menu) {
     return item.index == stk::ITEM_SIM_BACK;
   });
   if (has_sim_back)
+    // Leave the navigation to the card's own back entry: on eSTKme the applet whose menu is showing gets unmounted
+    // when the custom menu exits from its submenu, and nothing but a re-open brings it back.
     actions.emplace_back(std::make_unique<ui::actions::button>(
       GLYPH_ARROW_BACK " Back",
       [this, menu] { post_and_wait(request{ request::kind::SELECT_ITEM, stk::ITEM_SIM_BACK }); }));
+  else if (menu_level > 0)
+    // The card doesn't offer its own back entry from this submenu: close it, landing on its main menu
+    actions.emplace_back(std::make_unique<ui::actions::button>(GLYPH_ARROW_BACK " Back",
+                                                               [this] { post_and_wait(request{ request::kind::BACK }); }));
   else
+    // Already at the main menu of the card, without a back entry of its own: this one leaves the app
     actions.emplace_back(std::make_unique<ui::actions::button>(GLYPH_ARROW_BACK " Back",
                                                                [this] { controller_api->goto_main_menu(); }));
 
@@ -432,9 +469,7 @@ void sim_toolkit_app::show_menu(const stk::menu &menu) {
         actions.emplace_back(std::make_unique<ui::actions::label>(item.text, false));
         continue;
       }
-      // The card's own back entry is already the Back button on top
-      if (item.index == stk::ITEM_SIM_BACK)
-        continue;
+      // The card's own back entry shows up in the list too: its position carries meaning - it may not be last
       actions.emplace_back(std::make_unique<ui::actions::button>(
         item.text,
         [this, index = item.index] { post_and_wait(request{ request::kind::SELECT_ITEM, index }); },

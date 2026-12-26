@@ -158,7 +158,7 @@ TEST(sim_toolkit, navigates_the_menus) {
   app.open_submenu();
   // Two profiles in a row have the same name, so walk() counts them once
   check_equal(app.walk(),
-              commands_t{ "Back", "<#> Bootstrap", "< > Firsty", "< > Speedtest Trave", "< > BetterRoaming",
+              commands_t{ "Back", ">X<", "<#> Bootstrap", "< > Firsty", "< > Speedtest Trave", "< > BetterRoaming",
                           "Next page", "Refresh" },
               "submenu");
   app.open_info();
@@ -173,7 +173,8 @@ TEST(sim_toolkit, submenu_pages_can_be_changed) {
   app.open_submenu();
   app.select("Next page");
   app.wait_menu("Profiles");
-  check_equal(app.walk(), commands_t{ "Back", "< > Tigo", "< > Iliad Italy", "Previous page", "Refresh" }, "page 2");
+  check_equal(app.walk(),
+              commands_t{ "Back", ">X<", "< > Tigo", "< > Iliad Italy", "Previous page", "Refresh" }, "page 2");
   app.select("Previous page");
   app.wait_menu("Profiles");
   app.select("<#> Bootstrap");
@@ -234,7 +235,7 @@ TEST(sim_toolkit, issue2_text_is_acknowledged) {
   app.wait_text(stk_modem::ABOUT_TEXT);
   app.press(BUTTON_POWER);
   app.wait_menu("ESTKme");
-  check(app.has_received("AT^STGR=1,1,0,0"), "the text was not acknowledged");
+  check(app.has_received("AT^STGR=1,4,1,0"), "the text was not acknowledged with its qualifier");
   check(!app.is_text_pending(), "the text is still pending");
 }
 
@@ -411,5 +412,6 @@ TEST(sim_toolkit, issue6_info_lines_are_not_hoverable) {
   app.open();
   app.open_submenu();
   app.open_info();
-  check_equal(app.walk(), commands_t{ "Back", "* Rename *", "* Enable *", "* Delete *", "Refresh" }, "entries");
+  check_equal(app.walk(),
+              commands_t{ "Back", ">X<", "* Rename *", "* Enable *", "* Delete *", "Refresh" }, "entries");
 }

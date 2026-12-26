@@ -50,6 +50,9 @@ set(APPS_DEMOS_FOLDER 999-demos CACHE STRING "Folder of the demo apps")
 option(APPS_SHELL_BINDING "Build Shell Binding App" ON)
 set(APPS_SHELL_BINDING_ORDER 0 CACHE STRING "Order of Shell Binding App in Menu")
 
+option(APPS_SMS "Build SMS App" ON)
+set(APPS_SMS_ORDER 1 CACHE STRING "Order of SMS App in Menu")
+
 option(APPS_SIM_TOOLKIT "Build SIM Toolkit App" ON)
 set(APPS_SIM_TOOLKIT_ORDER 10 CACHE STRING "Order of SIM Toolkit App in Menu")
 
@@ -69,6 +72,7 @@ option(APPS_HELLO_WORLD "Build Hello World App" ON)
 set(APPS_HELLO_WORLD_ORDER 999 CACHE STRING "Order of Hello World App in Menu")
 
 custom_menu_add_app(APPS_SHELL_BINDING ${APPS_SHELL_BINDING_ORDER} shell_binding ${APPS_DEMOS_FOLDER})
+custom_menu_add_app(APPS_SMS ${APPS_SMS_ORDER} sms)
 custom_menu_add_app(APPS_SIM_TOOLKIT ${APPS_SIM_TOOLKIT_ORDER} sim_toolkit)
 custom_menu_add_app(APPS_ESIM_MANAGER ${APPS_ESIM_MANAGER_ORDER} esim_manager ${APPS_SETTINGS_FOLDER})
 custom_menu_add_app(APPS_LUA_BINDING ${APPS_LUA_BINDING_ORDER} lua_binding ${APPS_DEMOS_FOLDER})

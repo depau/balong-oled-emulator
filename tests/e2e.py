@@ -19,7 +19,7 @@ def issue13_apps_follow_the_device_file_order(start):
         emulator.run("hold-menu")
         entries = emulator.walk()
         check(
-            entries == ["Back", "Hello World", "Matrix", "SIM toolkit", "eSIM profiles", "Power"],
+            entries == ["Back", "Hello World", "Matrix", "SMS", "SIM toolkit", "eSIM profiles", "Power"],
             f"wrong order: {entries}",
         )
 
@@ -32,7 +32,7 @@ def issue13_scripts_are_sorted_along_with_the_apps(start):
         entries = emulator.walk()
         check(
             entries
-            == ["Back", "First", "Hello World", "Matrix", "SIM toolkit", "eSIM profiles", "Middle", "Power", "Last"],
+            == ["Back", "First", "Hello World", "Matrix", "SMS", "SIM toolkit", "eSIM profiles", "Middle", "Power", "Last"],
             f"wrong order: {entries}",
         )
 
@@ -250,6 +250,34 @@ def issue4_esim_manager_reopens_the_channel(start):
 
 
 @test
+def sms(start):
+    with start() as emulator:
+        emulator.open_app("SMS")
+        emulator.expect("Unread: 2")
+        emulator.select("Bank Your code is 1234")
+        emulator.expect("2025-12-24")
+        emulator.select("Back")
+        emulator.wait(lambda: emulator.selected == "Bank Your code is 1234", "the message to be active")
+        check("Unread: 1" in emulator.read_all(), "the message was not marked as read")
+
+        emulator.select("Bank Your code is 1234")
+        emulator.select("Delete")
+        check(emulator.selected == "No", f"the default choice is {emulator.selected}")
+        emulator.run("power")
+        emulator.select("Delete")
+        emulator.select("Yes")
+        emulator.expect("Unread: 1 Operator")
+        text = emulator.read_all()
+        check("Your code" not in text, "the message was not deleted")
+
+        emulator.select("Older messages")
+        emulator.expect("SMS, page 2")
+        calls = (emulator.work / "cwd/sms_calls").read_text().splitlines()
+        changes = [call for call in calls if not call.startswith(("sms-count", "sms-list"))]
+        check(changes == ["set-read 40034", "delete-sms 40034"], f"wrong requests: {changes}")
+
+
+@test
 def power_dry_run(start):
     with start(modem="ok") as emulator:
         emulator.open_app("Power")
@@ -347,6 +375,7 @@ def add_fuzz_tests():
         ("sim_toolkit", "SIM toolkit", {}, "stk-pushed-text"),
         ("esim_manager", "eSIM profiles", {}, "esim"),
         ("power", "Power", {}, "ok"),
+        ("sms", "SMS", {}, None),
     ):
         for seed, short in ((1, False), (2, True)):
 

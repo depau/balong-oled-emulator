@@ -29,6 +29,8 @@ cmake -S tests -B tests/build && cmake --build tests/build -j && ctest --test-di
   keys only depend on fixed seeds.
 - `modems.hpp`: the fake modem, an ESTKme card and an eUICC. `fakes.cpp` puts it behind `/dev/appvcom1`, by replacing
   `open()`. It also speeds up the sleeps, and can pretend that the process isn't root.
+- `fake_sms_client.py`: stands for the program that accesses the messages stored by the router. The tests always use it,
+  through `SMS_WEBHOOK_CLIENT`. The messages are in `sms.json`, in the working directory of the test.
 - `frame.hpp`: reads the text on the screen from the drawing commands.
 - `shim.cpp`: preloaded into the emulator to provide the fake modem, and to print the text on the screen.
 - `emulator.py`: drives the emulator, through its `--headless` option.

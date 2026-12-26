@@ -30,6 +30,7 @@ add_executable(unit_tests
         unit/test_sim_toolkit.cpp
         unit/test_esim_manager.cpp
         unit/test_power.cpp
+        unit/test_sms.cpp
         "${CUSTOM_MENU}/apps/sim_toolkit/src/stk_client.cpp"
         "${CUSTOM_MENU}/apps/esim_manager/src/esim_client.cpp"
 )
@@ -52,11 +53,11 @@ set_target_properties(unit_tests PROPERTIES ENABLE_EXPORTS ON)
 apply_common_settings(unit_tests)
 add_dependencies(unit_tests
         generate_asset_headers generate_font_headers
-        hello_world matrix shell_binding lua_binding sim_toolkit esim_manager power
+        hello_world matrix shell_binding lua_binding sim_toolkit esim_manager power sms
 )
 
 enable_testing()
-foreach (group ui at_client subprocess hello_world matrix shell lua sim_toolkit esim_manager power e2e fuzz)
+foreach (group ui at_client subprocess hello_world matrix shell lua sim_toolkit esim_manager power sms e2e fuzz)
     add_test(NAME ${group}
             COMMAND python3 -B "${CMAKE_CURRENT_SOURCE_DIR}/run.py" --build "${CMAKE_BINARY_DIR}" ${group}/)
 endforeach ()

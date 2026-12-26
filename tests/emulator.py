@@ -18,6 +18,7 @@ DEVICE_APPS = {
     "lua_binding": "0-lua_binding.so",
     "shell_binding": "0-shell_binding.so",
     "matrix": "1-matrix.so",
+    "sms": "1-sms.so",
     "sim_toolkit": "10-sim_toolkit.so",
     "esim_manager": "11-esim_manager.so",
     "power": "990-power.so",
@@ -42,6 +43,7 @@ def clean_env(**extra):
     # Leaks aren't checked: the processes end while the apps, and the threads that wait for the modem, are still running
     env["ASAN_OPTIONS"] = "detect_leaks=0:verify_asan_link_order=0:hard_rss_limit_mb=2048"
     env["UBSAN_OPTIONS"] = "print_stacktrace=1"
+    env["SMS_WEBHOOK_CLIENT"] = str(Path(__file__).resolve().parent / "fake_sms_client.py")
     return env | {k: str(v) for k, v in extra.items()}
 
 

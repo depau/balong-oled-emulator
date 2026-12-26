@@ -2,7 +2,6 @@
 
 #include <functional>
 #include <memory>
-#include <utility>
 #include <mutex>
 #include <sys/syscall.h>
 #include <thread>

@@ -10,6 +10,12 @@ concept HasSetup = requires(T &t, app_api_t controller_api) {
   { t.setup(controller_api) } -> sdk19compat::same_as<void>;
 };
 
+/**
+ * Base class for the apps that are made of screens.
+ *
+ * The app can provide a `setup` method to open its first screen. It's only called the first time that the app is
+ * entered, then the screens are kept.
+ */
 template<typename Child>
 class ui_session_app {
   bool initialized = false;

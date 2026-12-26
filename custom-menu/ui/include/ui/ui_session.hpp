@@ -1,6 +1,11 @@
 #pragma once
+
+#include <cassert>
 #include <chrono>
+#include <functional>
 #include <memory>
+#include <optional>
+#include <vector>
 
 #include "apps/app_api.hpp"
 #include "screens/menu_screen.hpp"
@@ -16,40 +21,33 @@ class ui_session {
   int fps = 0;
   bool entered = false;
 
-  void tick(std::chrono::steady_clock::time_point now) const {
-    assert(controller_api != nullptr && "Controller API is null");
-    if (!screen_stack.empty()) {
-      screen_stack.back()->tick(*controller_api, now);
-    }
-  }
-
+  /** Keep the timer running at the rate requested by the top screen. It is only scheduled while fps > 0. */
   void ensure_tick_timer() {
     assert(controller_api != nullptr && "Controller API is null");
     // A key press or a tick may have just left the app: don't keep drawing over the next one
     if (!entered)
       return;
     const int new_fps = needs_ticks_per_second();
-
-    // No change in fps, timer state is correct -> do nothing
-    if (new_fps == fps && ((new_fps > 0 && tick_timer_id != 0) || (new_fps == 0 && tick_timer_id == 0)))
+    if (new_fps == fps)
       return;
 
-    // FPS changed, and we have a timer -> cancel it
-    if (new_fps != fps && tick_timer_id != 0) {
-      controller_api->cancel_timer(tick_timer_id);
-      tick_timer_id = 0;
-    }
-    assert(tick_timer_id == 0);
+    stop_tick_timer();
+    if (new_fps == 0)
+      return;
 
     fps = new_fps;
-    if (fps == 0)
-      return;
-
     tick_timer_id = controller_api->schedule_timer(1000 / fps, true, [this] {
       removed_screens.clear();
-      tick(std::chrono::steady_clock::now());
+      if (!screen_stack.empty())
+        screen_stack.back()->tick(*controller_api, std::chrono::steady_clock::now());
       ensure_tick_timer();
     });
+  }
+
+  void stop_tick_timer() {
+    if (fps > 0)
+      controller_api->cancel_timer(tick_timer_id);
+    fps = 0;
   }
 
 public:
@@ -79,10 +77,7 @@ public:
   void on_leave() {
     assert(controller_api != nullptr && "Controller API is null");
     entered = false;
-    if (tick_timer_id != 0) {
-      controller_api->cancel_timer(tick_timer_id);
-      tick_timer_id = 0;
-    }
+    stop_tick_timer();
   }
 
   /**
@@ -173,9 +168,11 @@ public:
 
   /**
    * Pop the top screen from the stack and render the new top screen.
-   * If the stack becomes empty, return to the main menu.
+   * The last screen is not removed: return to the main menu instead, and show it again the next time.
    */
   void pop_screen() {
+    if (screen_stack.size() <= 1)
+      return controller_api->goto_main_menu();
     pop_screen_norender();
     render();
     ensure_tick_timer();

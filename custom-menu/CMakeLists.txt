@@ -21,7 +21,6 @@ target_include_directories(balong_custom_menu PRIVATE
         "${FONTS_INCLUDE_DIR}"
         "${SYMBOLS_INCLUDE_DIR}"
         include
-        app-api/include
         ui/vendor
         ui/include
 )

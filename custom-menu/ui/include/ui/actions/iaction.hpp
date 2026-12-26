@@ -3,14 +3,13 @@
 
 namespace ui::actions {
 
-inline const std::string empty_string = "";
+inline const std::string empty_string;
+
 /**
  * Interface for an action that can be performed in the UI.
  */
 class iaction {
 public:
-  iaction() = default;
-
   virtual ~iaction() = default;
 
   /**

@@ -8,6 +8,9 @@
 
 namespace ui::actions {
 
+/**
+ * An action with an on/off state, that is flipped when selected.
+ */
 class toggle final : public iaction {
 public:
   using on_select_fn_t = std::function<void(bool)>;
@@ -16,32 +19,33 @@ public:
    * The display mode of the toggle.
    */
   enum class display_mode {
-    /**
-     * Display the toggle as a checkbox.
-     */
     CHECKBOX,
-
-    /**
-     * Display the toggle as a switch.
-     */
     SWITCH,
 
-    /**
-     * Display the toggle as a radio button (this is purely cosmetic and does not enforce radio button behavior).
-     */
+    /** This is purely cosmetic and does not enforce radio button behavior */
     RADIO_BUTTON,
   };
 
 private:
-  std::string text = "Toggle";
-  mutable std::string cached_text = "";
-  bool enabled = true;
-  bool checked = false;
-  display_mode mode = display_mode::CHECKBOX;
+  std::string text;
+  mutable std::string cached_text;
+  bool enabled;
+  bool checked;
+  display_mode mode;
   on_select_fn_t on_select;
 
+  const char *get_glyph() const {
+    switch (mode) {
+    case display_mode::SWITCH:
+      return checked ? GLYPH_TOGGLE_ON " " : GLYPH_TOGGLE_OFF " ";
+    case display_mode::RADIO_BUTTON:
+      return checked ? GLYPH_RADIO_BUTTON_CHECKED " " : GLYPH_RADIO_BUTTON_UNCHECKED " ";
+    default:
+      return checked ? GLYPH_CHECKBOX_CHECKED " " : GLYPH_CHECKBOX_UNCHECKED " ";
+    }
+  }
+
 public:
-  toggle() = default;
   explicit toggle(const std::string &text,
                   on_select_fn_t &&on_select,
                   const bool checked,
@@ -50,24 +54,7 @@ public:
     text(text), enabled(enabled), checked(checked), mode(mode), on_select(std::move(on_select)) {}
 
   const std::string &get_text() const override {
-    if (mode == display_mode::SWITCH) {
-      if (checked)
-        cached_text = GLYPH_TOGGLE_ON " " + text;
-      else
-        cached_text = GLYPH_TOGGLE_OFF " " + text;
-    } else if (mode == display_mode::CHECKBOX) {
-      if (checked)
-        cached_text = GLYPH_CHECKBOX_CHECKED " " + text;
-      else
-        cached_text = GLYPH_CHECKBOX_UNCHECKED " " + text;
-    } else if (mode == display_mode::RADIO_BUTTON) {
-      if (checked)
-        cached_text = GLYPH_RADIO_BUTTON_CHECKED " " + text;
-      else
-        cached_text = GLYPH_RADIO_BUTTON_UNCHECKED " " + text;
-    } else {
-      cached_text = text;
-    }
+    cached_text = get_glyph() + text;
     return cached_text;
   }
 
@@ -75,25 +62,12 @@ public:
 
   bool is_enabled() const override { return enabled; }
 
-  /**
-   * Return whether the toggle is currently checked.
-   *
-   * @return True if the toggle is checked, false otherwise.
-   */
-  virtual bool is_checked() const { return checked; }
-
-  /**
-   * Get the display mode of the toggle.
-   *
-   * @return The display mode of the toggle.
-   */
-  virtual display_mode get_display_mode() const { return mode; }
+  bool is_checked() const { return checked; }
 
   void select() override {
     checked = !checked;
-    if (on_select) {
+    if (on_select)
       on_select(checked);
-    }
   }
 };
 

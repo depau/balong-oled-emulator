@@ -15,12 +15,11 @@ public:
   using on_select_fn_t = std::function<void()>;
 
 private:
-  std::string text = "Button";
-  bool enabled = true;
+  std::string text;
+  bool enabled;
   on_select_fn_t on_select;
 
 public:
-  button() = default;
   explicit button(const std::string &text, on_select_fn_t &&on_select, const bool enabled = true) :
     text(text), enabled(enabled), on_select(std::move(on_select)) {}
 

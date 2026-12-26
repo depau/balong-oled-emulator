@@ -10,8 +10,8 @@ The emulator provides those functions for the library to hook, and displays the 
 Both the emulator and the custom menu support models with a 128x128 16-bit BGR565 LCD displays as well as models with
 128x64 1-bit b/w monochrome OLED displays.
 
-The custom menu library uses Clay with a custom renderer to render the menus. Currently only a "hello world" menu is
-implemented, but it will be extended in the future.
+The custom menu library uses Clay with a custom renderer to render the menus. Apps include a shell-script menu, a Lua
+scripting binding, a matrix screensaver, a live SIM toolkit driven through the modem's AT port, and more.
 
 ## Project structure
 

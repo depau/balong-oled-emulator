@@ -64,11 +64,23 @@ usb::functions_t usb::with_function(functions_t functions, const std::string &na
 }
 
 usb::functions_t usb::read_functions() {
-  std::ifstream file(attribute("functions"));
-  std::string text;
-  if (!std::getline(file, text))
+  const fs::path file = attribute("functions");
+  if (!fs::exists(file))
     throw error("Cannot read the USB functions");
-  return parse(text);
+  // While the USB port re-enumerates the attribute may answer nothing at all, or a partial composition, so
+  // give it the time to settle instead of failing or reporting a wrong state
+  for (int waited = 0;; waited += 100) {
+    std::ifstream file(attribute("functions"));
+    std::string text;
+    if (std::getline(file, text) && !text.empty()) {
+      const functions_t functions = parse(text);
+      if (!functions.empty() || waited >= APPLY_TIMEOUT_MS)
+        return functions;
+    }
+    if (waited >= APPLY_TIMEOUT_MS)
+      throw error("Cannot read the USB functions");
+    usleep(100000);
+  }
 }
 
 void usb::write_functions(const functions_t &functions) {
@@ -87,10 +99,12 @@ void usb::write_functions(const functions_t &functions) {
   }
   write_attribute("enable", "1");
 
-  // The driver may apply the change later
+  // The driver may apply the change later. If it never does, the router or its firmware configuration rejected
+  // one of the functions: it keeps the previous composition without any diagnostic.
   for (int waited = 0; read_functions() != functions; waited += 100) {
     if (waited >= APPLY_TIMEOUT_MS)
-      throw error("The router did not apply the change");
+      throw error("The router did not apply the change. "
+                  "Some functions are not allowed in the current configuration");
     usleep(100000);
   }
 }

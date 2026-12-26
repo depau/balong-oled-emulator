@@ -49,8 +49,14 @@ set(APPS_SHELL_BINDING_ORDER 0 CACHE STRING "Order of Shell Binding App in Menu"
 option(APPS_SIM_TOOLKIT "Build SIM Toolkit App" ON)
 set(APPS_SIM_TOOLKIT_ORDER 10 CACHE STRING "Order of SIM Toolkit App in Menu")
 
+option(APPS_ESIM_MANAGER "Build eSIM Manager App" ON)
+set(APPS_ESIM_MANAGER_ORDER 11 CACHE STRING "Order of eSIM Manager App in Menu")
+
 option(APPS_LUA_BINDING "Build Lua Binding App" ON)
 set(APPS_LUA_BINDING_ORDER 0 CACHE STRING "Order of Lua Binding App in Menu")
+
+option(APPS_POWER "Build Power App" ON)
+set(APPS_POWER_ORDER 990 CACHE STRING "Order of Power App in Menu")
 
 option(APPS_MATRIX "Build Matrix App" ON)
 set(APPS_MATRIX_ORDER 998 CACHE STRING "Order of Matrix App in Menu")
@@ -60,7 +66,9 @@ set(APPS_HELLO_WORLD_ORDER 999 CACHE STRING "Order of Hello World App in Menu")
 
 custom_menu_add_app(APPS_SHELL_BINDING ${APPS_SHELL_BINDING_ORDER} shell_binding)
 custom_menu_add_app(APPS_SIM_TOOLKIT ${APPS_SIM_TOOLKIT_ORDER} sim_toolkit)
+custom_menu_add_app(APPS_ESIM_MANAGER ${APPS_ESIM_MANAGER_ORDER} esim_manager)
 custom_menu_add_app(APPS_LUA_BINDING ${APPS_LUA_BINDING_ORDER} lua_binding)
+custom_menu_add_app(APPS_POWER ${APPS_POWER_ORDER} power)
 custom_menu_add_app(APPS_MATRIX ${APPS_MATRIX_ORDER} matrix)
 custom_menu_add_app(APPS_HELLO_WORLD ${APPS_HELLO_WORLD_ORDER} hello_world)
 

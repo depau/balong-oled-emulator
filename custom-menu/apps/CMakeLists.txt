@@ -1,3 +1,4 @@
+# The optional last argument is the folder that the app is installed in, which becomes a submenu
 function(custom_menu_add_app option order target)
     set(app_filename "${order}-${target}")
 
@@ -40,8 +41,11 @@ function(custom_menu_add_app option order target)
             generate_font_headers
     )
 
-    install(TARGETS ${target} DESTINATION apps)
+    install(TARGETS ${target} DESTINATION "apps/${ARGN}")
 endfunction()
+
+set(APPS_SETTINGS_FOLDER 990-settings CACHE STRING "Folder of the management apps")
+set(APPS_DEMOS_FOLDER 999-demos CACHE STRING "Folder of the demo apps")
 
 option(APPS_SHELL_BINDING "Build Shell Binding App" ON)
 set(APPS_SHELL_BINDING_ORDER 0 CACHE STRING "Order of Shell Binding App in Menu")
@@ -64,13 +68,13 @@ set(APPS_MATRIX_ORDER 998 CACHE STRING "Order of Matrix App in Menu")
 option(APPS_HELLO_WORLD "Build Hello World App" ON)
 set(APPS_HELLO_WORLD_ORDER 999 CACHE STRING "Order of Hello World App in Menu")
 
-custom_menu_add_app(APPS_SHELL_BINDING ${APPS_SHELL_BINDING_ORDER} shell_binding)
+custom_menu_add_app(APPS_SHELL_BINDING ${APPS_SHELL_BINDING_ORDER} shell_binding ${APPS_DEMOS_FOLDER})
 custom_menu_add_app(APPS_SIM_TOOLKIT ${APPS_SIM_TOOLKIT_ORDER} sim_toolkit)
-custom_menu_add_app(APPS_ESIM_MANAGER ${APPS_ESIM_MANAGER_ORDER} esim_manager)
-custom_menu_add_app(APPS_LUA_BINDING ${APPS_LUA_BINDING_ORDER} lua_binding)
-custom_menu_add_app(APPS_POWER ${APPS_POWER_ORDER} power)
-custom_menu_add_app(APPS_MATRIX ${APPS_MATRIX_ORDER} matrix)
-custom_menu_add_app(APPS_HELLO_WORLD ${APPS_HELLO_WORLD_ORDER} hello_world)
+custom_menu_add_app(APPS_ESIM_MANAGER ${APPS_ESIM_MANAGER_ORDER} esim_manager ${APPS_SETTINGS_FOLDER})
+custom_menu_add_app(APPS_LUA_BINDING ${APPS_LUA_BINDING_ORDER} lua_binding ${APPS_DEMOS_FOLDER})
+custom_menu_add_app(APPS_POWER ${APPS_POWER_ORDER} power ${APPS_SETTINGS_FOLDER})
+custom_menu_add_app(APPS_MATRIX ${APPS_MATRIX_ORDER} matrix ${APPS_DEMOS_FOLDER})
+custom_menu_add_app(APPS_HELLO_WORLD ${APPS_HELLO_WORLD_ORDER} hello_world ${APPS_DEMOS_FOLDER})
 
 if (APPS_LUA_BINDING)
     include(FetchContent)

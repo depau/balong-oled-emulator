@@ -315,6 +315,24 @@ consteval app_get_minimum_wake_state_fn_t get_get_minimum_wake_state_ptr() {
 #define DECLARE_CPP_APP(_name, _class) _DECLARE_CPP_APP_INTERNAL(REGISTER_APP_FN, APP_DESCRIPTOR, _name, _class)
 
 /**
+ * Get a readable name from a file name without its extension, i.e. "10-my_app" becomes "My app".
+ *
+ * @param name The file name
+ * @return The readable name, or an empty string if there is nothing but the sorting prefix
+ */
+inline std::string readable_name(std::string name) {
+  // Trim the [0-9]*- prefix, only used for sorting
+  const size_t prefix_end = name.find_first_not_of("0123456789");
+  if (prefix_end != std::string::npos && name[prefix_end] == '-')
+    name.erase(0, prefix_end + 1);
+
+  std::replace(name.begin(), name.end(), '_', ' ');
+  if (!name.empty())
+    name[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(name[0])));
+  return name;
+}
+
+/**
  * Base class for binding apps
  *
  * @tparam Child The derived class
@@ -395,16 +413,8 @@ protected:
     if (name.ends_with(file_ext))
       name.erase(name.rfind(file_ext));
 
-    // Trim the [0-9]*- prefix, only used for sorting
-    const size_t prefix_end = name.find_first_not_of("0123456789");
-    if (prefix_end != std::string::npos && name[prefix_end] == '-')
-      name.erase(0, prefix_end + 1);
-
-    std::replace(name.begin(), name.end(), '_', ' ');
-    if (name.empty())
-      return "[unnamed script]";
-    name[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(name[0])));
-    return name;
+    name = readable_name(std::move(name));
+    return name.empty() ? "[unnamed script]" : name;
   }
 
   /**

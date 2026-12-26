@@ -6,25 +6,38 @@
 
 _DECLARE_CPP_APP_INTERNAL(register_main_menu_app, main_menu_app_descriptor, "Main Menu", main_menu_app);
 
-main_menu_app::main_menu_app(const app_api_t controller_api) : session(*controller_api) {
-  menu_screen = &session.push_screen_norender(std::make_unique<ui::screens::menu_screen>(actions, "Main menu"));
+app_descriptor create_folder_menu(const app_api_t controller_api, const std::string &name, void **userptr) {
+  auto *menu = new main_menu_app(controller_api, name);
+  *userptr = menu;
+  app_descriptor descriptor = main_menu_app_descriptor;
+  descriptor.name = menu->title.c_str();
+  return descriptor;
+}
+
+main_menu_app::main_menu_app(const app_api_t controller_api, const std::string &title) :
+  title(title), session(*controller_api) {
+  menu_screen = &session.push_screen_norender(std::make_unique<ui::screens::menu_screen>(actions, title));
 }
 
 void main_menu_app::load_app_actions(display_controller &controller) {
+  const size_t folder = controller.active_app_index.value(); // the entry that is being opened
   actions.clear();
-  actions.emplace_back(std::make_unique<ui::actions::button>(GLYPH_ARROW_BACK " Back", [&controller, this] {
-    controller.set_active(false);
+  actions.emplace_back(std::make_unique<ui::actions::button>(GLYPH_ARROW_BACK " Back", [&controller, this, folder] {
+    if (folder == 0)
+      controller.set_active(false);
+    else
+      controller.set_active_app(0);
     menu_screen->set_active_entry(0);
   }));
 
   for (size_t i = 1; i < controller.apps.size(); i++) {
-    const app_descriptor &descriptor = controller.apps[i].first;
-    if (descriptor.on_enter == nullptr)
-      continue; // skip apps without GUI
+    const auto &[descriptor, userptr, app_folder] = controller.apps[i];
+    if (descriptor.on_enter == nullptr || app_folder != folder)
+      continue; // skip apps without GUI, or from other folders
     actions.emplace_back(
       std::make_unique<ui::actions::button>(descriptor.name, [&controller, i] { controller.set_active_app(i); }));
   }
-  debugf("registered %zu main menu actions\n", actions.size());
+  debugf("registered %zu actions in menu %zu\n", actions.size(), folder);
 }
 
 void main_menu_app::on_enter(const app_api_t controller_api) {

@@ -25,6 +25,12 @@ class display_controller : public display_controller_api {
 
   using app_loader_desc_t = std::pair<app_loader_callback_fn_t, void *>;
 
+  struct loaded_app {
+    app_descriptor descriptor;
+    void *userptr;
+    size_t folder = 0; // index of the menu that lists it
+  };
+
   struct timer {
     uint32_t id;
     std::function<void()> callback;
@@ -67,7 +73,7 @@ class display_controller : public display_controller_api {
                                    nullptr };
 
   // The first one is the main menu
-  std::vector<std::pair<app_descriptor, void *>> apps{};
+  std::vector<loaded_app> apps{};
   std::map<std::string, app_loader_desc_t> app_loaders{};
   std::optional<size_t> active_app_index = std::nullopt;
 
@@ -95,6 +101,8 @@ class display_controller : public display_controller_api {
   void load_apps();
 
   void set_active_app(std::optional<size_t> app_index);
+
+  [[nodiscard]] bool is_menu_active() const;
 
   void redraw_active_app();
 

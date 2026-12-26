@@ -47,14 +47,10 @@ display_controller::display_controller() {
 display_controller::~display_controller() {
   set_active_app(std::nullopt);
   app_loaders.clear();
-  for (auto &[descriptor, userptr] : apps) {
+  for (auto &[descriptor, userptr, folder] : apps) {
     if (descriptor.on_teardown)
       descriptor.on_teardown(userptr, this);
   }
-}
-
-static bool app_file_sort(const fs::path &a, const fs::path &b) {
-  return a.filename().string() < b.filename().string();
 }
 
 void display_controller::load_apps() {
@@ -63,11 +59,22 @@ void display_controller::load_apps() {
   register_app_loader(".so", load_app_shared_object);
 
   void *main_menu_userptr = nullptr;
-  apps.emplace_back(*register_main_menu_app(this, &main_menu_userptr), main_menu_userptr);
+  const app_descriptor &main_menu = *register_main_menu_app(this, &main_menu_userptr);
+  apps.push_back({ main_menu, main_menu_userptr });
 
-  std::vector<fs::path> files;
+  struct app_file {
+    fs::path path;
+    std::string folder; // empty for the main menu
+  };
+  std::vector<app_file> files;
+  std::vector<app_file> dirs;
+  for (const auto &path : get_app_lookup_paths())
+    dirs.push_back({ path, "" });
+
   std::set<std::pair<dev_t, ino_t>> seen; // the same file may be reachable through more than one lookup path
-  for (const auto &path : get_app_lookup_paths()) {
+  // The folders are appended while iterating, so the files outside of them take precedence
+  for (size_t i = 0; i < dirs.size(); i++) {
+    const auto [path, folder] = dirs[i];
     std::error_code ec; // directories that can't be accessed must not prevent the menu from loading
     if (!fs::is_directory(path, ec)) {
       std::cerr << "App lookup path is not a directory: " << path << std::endl;
@@ -75,18 +82,29 @@ void display_controller::load_apps() {
     }
     for (const auto &entry : fs::directory_iterator(path, ec)) {
       struct stat info{};
-      if (::stat(entry.path().c_str(), &info) == 0 && S_ISREG(info.st_mode) &&
-          seen.emplace(info.st_dev, info.st_ino).second)
-        files.push_back(entry.path());
+      if (::stat(entry.path().c_str(), &info) != 0)
+        continue;
+      if (S_ISREG(info.st_mode) && seen.emplace(info.st_dev, info.st_ino).second)
+        files.push_back({ entry.path(), folder });
+      else if (S_ISDIR(info.st_mode) && folder.empty()) // folders can't be nested
+        dirs.push_back({ entry.path(), entry.path().filename().string() });
     }
   }
 
   // Native apps may register loaders for the other file types, so they must be loaded first
-  std::sort(files.begin(), files.end(), app_file_sort);
-  std::stable_partition(files.begin(), files.end(), [](const fs::path &f) { return f.extension() == ".so"; });
+  std::sort(files.begin(), files.end(), [](const app_file &a, const app_file &b) {
+    return a.path.filename() < b.path.filename();
+  });
+  std::stable_partition(files.begin(), files.end(), [](const app_file &f) { return f.path.extension() == ".so"; });
 
-  std::vector<std::pair<fs::path, std::pair<app_descriptor, void *>>> loaded;
-  for (const auto &file_path : files) {
+  struct menu_entry {
+    std::string file_name;
+    std::string folder;
+    loaded_app app;
+  };
+  std::vector<menu_entry> loaded;
+  std::map<std::string, size_t> folders; // only the ones with something to show
+  for (const auto &[file_path, folder] : files) {
     const std::string ext = file_path.extension().string();
     const auto it = app_loaders.find(ext);
     if (it == app_loaders.end()) {
@@ -102,16 +120,31 @@ void display_controller::load_apps() {
       continue;
     }
 
-    loaded.emplace_back(file_path, std::make_pair(*descriptor, app_userptr));
+    loaded.push_back({ file_path.filename().string(), folder, { *descriptor, app_userptr } });
+    if (!folder.empty() && descriptor->on_enter)
+      folders[folder] = 0;
     std::cout << "Loaded app: " << descriptor->name << " from " << file_path << std::endl;
   }
 
-  // The menu still follows the file name order, regardless of the app type
-  std::stable_sort(loaded.begin(), loaded.end(), [](const auto &a, const auto &b) {
-    return app_file_sort(a.first, b.first);
+  for (const auto &[folder, index] : folders) {
+    void *menu_userptr = nullptr;
+    const app_descriptor descriptor = create_folder_menu(this, readable_name(folder), &menu_userptr);
+    loaded.push_back({ folder, "", { descriptor, menu_userptr } });
+  }
+
+  // The menus still follow the file name order, regardless of the app type
+  std::stable_sort(loaded.begin(), loaded.end(), [](const menu_entry &a, const menu_entry &b) {
+    return a.file_name < b.file_name;
   });
-  for (auto &[path, app] : loaded)
-    apps.push_back(app);
+  for (const auto &entry : loaded) {
+    if (entry.app.descriptor.on_enter == main_menu.on_enter)
+      folders[entry.file_name] = apps.size();
+    apps.push_back(entry.app);
+  }
+  for (size_t i = 0; i < loaded.size(); i++) {
+    if (const auto it = folders.find(loaded[i].folder); it != folders.end())
+      apps[i + 1].folder = it->second; // the first one is the main menu
+  }
 }
 
 void display_controller::set_active_app(const std::optional<size_t> app_index) {
@@ -120,13 +153,13 @@ void display_controller::set_active_app(const std::optional<size_t> app_index) {
     return;
   // Clear the index first: on_leave may report a fatal error, which gets back here
   if (const auto prev_index = std::exchange(active_app_index, std::nullopt); prev_index.has_value()) {
-    if (auto &[descriptor, userptr] = apps[prev_index.value()]; descriptor.on_leave) {
+    if (auto &[descriptor, userptr, folder] = apps[prev_index.value()]; descriptor.on_leave) {
       descriptor.on_leave(userptr, this);
     }
   }
   active_app_index = app_index;
   if (active_app_index.has_value()) {
-    auto &[descriptor, userptr] = apps[active_app_index.value()];
+    auto &[descriptor, userptr, folder] = apps[active_app_index.value()];
     assert(descriptor.on_enter != nullptr && "Active app must have on_enter callback");
     descriptor.on_enter(userptr, this);
   }
@@ -216,9 +249,13 @@ void display_controller::manage_heartbeat_timer(const bool enable) {
   debugf("display_controller: heartbeat timer %s\n", enable ? "enabled" : "disabled");
 }
 
+bool display_controller::is_menu_active() const {
+  return active_app_index.has_value() && apps[*active_app_index].descriptor.on_enter == apps[0].descriptor.on_enter;
+}
+
 void display_controller::redraw_active_app() {
   if (active_app_index.has_value()) {
-    auto &[descriptor, userptr] = apps[*active_app_index];
+    auto &[descriptor, userptr, folder] = apps[*active_app_index];
     descriptor.on_enter(userptr, this);
   }
 }
@@ -265,7 +302,7 @@ void display_controller::on_keypress(const int button) {
   if (was_sleeping)
     return redraw_active_app(); // the first press only wakes up the display
   if (active_app_index.has_value()) {
-    if (auto &[descriptor, userptr] = apps[active_app_index.value()]; descriptor.on_keypress) {
+    if (auto &[descriptor, userptr, folder] = apps[active_app_index.value()]; descriptor.on_keypress) {
       descriptor.on_keypress(userptr, this, button);
     }
   }
@@ -273,23 +310,27 @@ void display_controller::on_keypress(const int button) {
 
 void display_controller::goto_main_menu() {
   assert(!apps.empty() && "No apps loaded, cannot go to main menu");
-  set_active_app(0);
+  // Apps return to the menu that they were opened from
+  if (!is_menu_active())
+    set_active_app(active_app_index.has_value() ? apps[*active_app_index].folder : 0);
 }
 
 void display_controller::fatal_error(const char *message, const bool unload_app) {
   debugf("display_controller::fatal_error: message=\"%s\", unload_app=%d\n", message, unload_app);
   app_error_message = message;
-  if (unload_app && active_app_index.value_or(0) != 0) {
-    auto &[descriptor, userptr] = apps[*active_app_index];
+  if (unload_app && active_app_index.has_value() && !is_menu_active()) {
+    auto &[descriptor, userptr, folder] = apps[*active_app_index];
     // Apps without on_enter are hidden from the menu. Keep the entry, so that the other indices remain valid.
     descriptor.on_enter = nullptr;
     // The caller is most likely the app itself: wait for it to return before destroying it
     if (const auto on_teardown = std::exchange(descriptor.on_teardown, nullptr))
       schedule_timer([this, on_teardown, userptr = userptr] { on_teardown(userptr, this); }, 0);
   }
-  if (active_app_index == 0)
-    set_active_app(std::nullopt); // force re-entering the main menu to display the message
-  goto_main_menu();
+  if (is_menu_active())
+    redraw_active_app(); // display the message in the current menu
+  else if (active_app_index.has_value())
+    goto_main_menu();
+  // Otherwise the app is being left: the next menu displays it
 }
 
 void display_controller::on_heartbeat_timer() {
@@ -321,7 +362,7 @@ void display_controller::on_heartbeat_timer() {
 
   auto new_wake_state = static_cast<wake_state_t>(current_wake_state - 1);
   if (active_app_index.has_value()) {
-    auto &[descriptor, userptr] = apps[*active_app_index];
+    auto &[descriptor, userptr, folder] = apps[*active_app_index];
     if (descriptor.get_minimum_wake_state)
       new_wake_state = std::max(new_wake_state, descriptor.get_minimum_wake_state(userptr, this));
   }

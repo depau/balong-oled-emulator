@@ -31,6 +31,8 @@ cmake -S tests -B tests/build && cmake --build tests/build -j && ctest --test-di
   `open()`. It also speeds up the sleeps, and can pretend that the process isn't root.
 - `fake_sms_client.py`: stands for the program that accesses the messages stored by the router. The tests always use it,
   through `SMS_WEBHOOK_CLIENT`. The messages are in `sms.json`, in the working directory of the test.
+- `fake_luarun.cpp`: stands for the program that gives `wifi_control.sh` access to the router's settings. The tests run the
+  actual script. The settings are in the working directory of the test, and so is `usb/`, that replaces the USB driver.
 - `frame.hpp`: reads the text on the screen from the drawing commands.
 - `shim.cpp`: preloaded into the emulator to provide the fake modem, and to print the text on the screen.
 - `emulator.py`: drives the emulator, through its `--headless` option.

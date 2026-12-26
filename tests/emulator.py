@@ -21,6 +21,8 @@ DEVICE_APPS = {
     "sms": "1-sms.so",
     "sim_toolkit": "10-sim_toolkit.so",
     "esim_manager": "11-esim_manager.so",
+    "wifi": "20-wifi.so",
+    "usb_gadget": "30-usb_gadget.so",
     "power": "990-power.so",
 }
 
@@ -37,13 +39,19 @@ def check(condition, message):
         raise Failure(message)
 
 
-def clean_env(**extra):
+def clean_env(build, **extra):
     """The environment of the tests, without anything that changes the behavior of the apps."""
-    env = {k: v for k, v in os.environ.items() if not k.startswith(("BALONG_", "POWER_", "TEST_", "AT_"))}
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("BALONG_", "POWER_", "TEST_", "AT_", "WIFI_", "USB_"))}
     # Leaks aren't checked: the processes end while the apps, and the threads that wait for the modem, are still running
     env["ASAN_OPTIONS"] = "detect_leaks=0:verify_asan_link_order=0:hard_rss_limit_mb=2048"
     env["UBSAN_OPTIONS"] = "print_stacktrace=1"
     env["SMS_WEBHOOK_CLIENT"] = str(Path(__file__).resolve().parent / "fake_sms_client.py")
+    # These are relative to the working directory of the test
+    env["USB_GADGET_DIR"] = "usb"
+    env["WIFI_STATE_DIR"] = "."
+    env["WIFI_RESTORE_DELAY"] = "30"  # longer than any test that doesn't wait for it
+    env["WIFI_LUARUN"] = str(build / "fake_luarun")
+    env["WIFI_CONTROL"] = str(Path(__file__).resolve().parents[1] / "custom-menu/apps/wifi/wifi_control.sh")
     return env | {k: str(v) for k, v in extra.items()}
 
 
@@ -95,6 +103,7 @@ class Emulator:
         ]
         hijack = self.product / "custom-menu/libbalong_custom_menu.so"
         env = clean_env(
+            build,
             LD_PRELOAD=" ".join(map(str, [*sanitizers, build / "libtest_shim.so", hijack])),
             CUSTOM_MENU_APP_PATH=apps_dir,
             **({"TEST_MODEM": modem} if modem else {}),

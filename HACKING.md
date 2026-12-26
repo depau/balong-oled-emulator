@@ -53,3 +53,24 @@ popd
   -ex 'set solib-search-path ~/router/rootfs/app/hijack/lib:~/router/rootfs/app/lib:~/router/rootfs/system/lib' \
   -ex 'run'
 ```
+
+## Wi-Fi app
+
+The app needs `custom-menu/apps/wifi/wifi_control.sh`, that `make install` puts next to the SMS client. When deploying by
+hand, copy it to `/app/hijack/bin/`. Don't put it with the apps, or it becomes a menu entry.
+
+Turning a radio off may lock you out, so the script turns both on again after 2 minutes, unless the user chooses to keep
+them off or turns one on. The timer doesn't survive a reboot, while the state of the radios does.
+
+## Network mode
+
+There is no native app to choose between 2G, 3G and 4G: the `radio_mode.sh` script of
+[huawei_oled_hijack_ng](https://github.com/depau-forks/huawei_oled_hijack_ng) already does it, through the shell binding.
+It also keeps the bands and the roaming settings, that are part of the same AT command.
+
+Folders with the same name are merged, so the script can be moved next to the other settings without changing it:
+
+```bash
+mkdir -p /online/scripts/990-settings
+mv /online/scripts/radio_mode.sh /online/scripts/990-settings/12-radio_mode.sh
+```

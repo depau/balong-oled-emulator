@@ -19,6 +19,10 @@ set(GENERATED "${CMAKE_BINARY_DIR}/product/custom-menu")
 add_library(test_shim SHARED shim.cpp fakes.cpp)
 target_include_directories(test_shim PRIVATE . "${CUSTOM_MENU}/ui/vendor")
 
+# Used by wifi_control.sh
+add_executable(fake_luarun fake_luarun.cpp)
+target_link_libraries(fake_luarun PRIVATE lua_static m)
+
 add_executable(unit_tests
         fakes.cpp
         unit/unit.cpp
@@ -31,8 +35,12 @@ add_executable(unit_tests
         unit/test_esim_manager.cpp
         unit/test_power.cpp
         unit/test_sms.cpp
+        unit/test_wifi.cpp
+        unit/test_usb_gadget.cpp
         "${CUSTOM_MENU}/apps/sim_toolkit/src/stk_client.cpp"
         "${CUSTOM_MENU}/apps/esim_manager/src/esim_client.cpp"
+        "${CUSTOM_MENU}/apps/wifi/src/wifi_client.cpp"
+        "${CUSTOM_MENU}/apps/usb_gadget/src/usb_client.cpp"
 )
 target_include_directories(unit_tests PRIVATE
         .
@@ -42,6 +50,8 @@ target_include_directories(unit_tests PRIVATE
         "${CUSTOM_MENU}/ui/vendor"
         "${CUSTOM_MENU}/apps/sim_toolkit/include"
         "${CUSTOM_MENU}/apps/esim_manager/include"
+        "${CUSTOM_MENU}/apps/wifi/include"
+        "${CUSTOM_MENU}/apps/usb_gadget/include"
         "${GENERATED}/generated_assets"
         "${GENERATED}/generated_fonts"
         "${GENERATED}/generated_symbols"
@@ -53,11 +63,11 @@ set_target_properties(unit_tests PROPERTIES ENABLE_EXPORTS ON)
 apply_common_settings(unit_tests)
 add_dependencies(unit_tests
         generate_asset_headers generate_font_headers
-        hello_world matrix shell_binding lua_binding sim_toolkit esim_manager power sms
+        hello_world matrix shell_binding lua_binding sim_toolkit esim_manager power sms wifi usb_gadget fake_luarun
 )
 
 enable_testing()
-foreach (group ui at_client subprocess hello_world matrix shell lua sim_toolkit esim_manager power sms e2e fuzz)
+foreach (group ui at_client subprocess hello_world matrix shell lua sim_toolkit esim_manager power sms wifi usb_gadget e2e fuzz)
     add_test(NAME ${group}
             COMMAND python3 -B "${CMAKE_CURRENT_SOURCE_DIR}/run.py" --build "${CMAKE_BINARY_DIR}" ${group}/)
 endforeach ()

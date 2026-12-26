@@ -23,7 +23,7 @@ def run_unit_test(build, name, log_path):
             result = subprocess.run(
                 [build / "unit_tests", name],
                 cwd=work,
-                env=clean_env(),
+                env=clean_env(build),
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=log,
@@ -53,7 +53,7 @@ def run_e2e_test(build, name, log_path):
 
 
 def run_tests(build, args):
-    unit = subprocess.check_output([build / "unit_tests", "--list"], env=clean_env(), text=True).split()
+    unit = subprocess.check_output([build / "unit_tests", "--list"], env=clean_env(build), text=True).split()
     selected = [name for name in (*unit, *e2e.tests) if not args.filters or any(f in name for f in args.filters)]
     if args.list:
         print("\n".join(selected))

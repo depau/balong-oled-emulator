@@ -19,7 +19,7 @@ def issue13_apps_follow_the_device_file_order(start):
         emulator.run("hold-menu")
         entries = emulator.walk()
         check(
-            entries == ["Back", "Hello World", "Matrix", "SMS", "SIM toolkit", "eSIM profiles", "Power"],
+            entries == ["Back", "Hello World", "Matrix", "SMS", "SIM toolkit", "eSIM profiles", "Wi-Fi", "USB", "Power"],
             f"wrong order: {entries}",
         )
 
@@ -32,7 +32,8 @@ def issue13_scripts_are_sorted_along_with_the_apps(start):
         entries = emulator.walk()
         check(
             entries
-            == ["Back", "First", "Hello World", "Matrix", "SMS", "SIM toolkit", "eSIM profiles", "Middle", "Power", "Last"],
+            == ["Back", "First", "Hello World", "Matrix", "SMS", "SIM toolkit", "eSIM profiles", "Middle", "Wi-Fi", "USB"]
+            + ["Power", "Last"],
             f"wrong order: {entries}",
         )
 
@@ -352,6 +353,9 @@ FUZZ_LUA = """
 """
 
 
+USB_FILES = {"../cwd/usb/functions": "pcui,4g_diag,ncm,a_shell,mass\n", "../cwd/usb/enable": "1\n"}
+
+
 def fuzz(start, app, title, seed, short, files, modem):
     # Pause every now and then, to let the timers run
     commands = random.Random(seed).choices(
@@ -381,6 +385,8 @@ def add_fuzz_tests():
         ("esim_manager", "eSIM profiles", {}, "esim"),
         ("power", "Power", {}, "ok"),
         ("sms", "SMS", {}, None),
+        ("wifi", "Wi-Fi", {}, None),
+        ("usb_gadget", "USB", USB_FILES, None),
     ):
         for seed, short in ((1, False), (2, True)):
 

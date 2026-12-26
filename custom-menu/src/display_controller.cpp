@@ -1,7 +1,9 @@
 #include <cassert>
 #include <dlfcn.h>
 #include <filesystem>
+#include <set>
 #include <mutex>
+#include <utility>
 
 #include "display_controller.hpp"
 #include "hooked_functions.h"
@@ -97,6 +99,7 @@ void display_controller::load_apps() {
   apps.emplace_back(*register_main_menu_app(this, &main_menu_userptr), main_menu_userptr);
 
   std::vector<fs::path> files;
+  std::set<fs::path> seen;
   for (const auto &path : app_lookup_paths) {
     if (!fs::is_directory(path)) {
       std::cerr << "App lookup path is not a directory: " << path << std::endl;
@@ -106,12 +109,17 @@ void display_controller::load_apps() {
       const auto realpath = deref_symlink(entry.path());
       if (!realpath.has_value() || !fs::is_regular_file(*realpath))
         continue;
-      files.push_back(*realpath);
+      // The same file may be reachable through more than one lookup path
+      if (seen.insert(realpath->lexically_normal()).second)
+        files.push_back(*realpath);
     }
   }
 
+  // Native apps may register loaders for the other file types, so they must be loaded first
   std::sort(files.begin(), files.end(), app_file_sort);
+  std::stable_partition(files.begin(), files.end(), [](const fs::path &f) { return f.extension() == ".so"; });
 
+  std::vector<std::pair<fs::path, std::pair<app_descriptor, void *>>> loaded;
   for (const auto &file_path : files) {
     const std::string ext = file_path.extension().string();
     const auto it = app_loaders.find(ext);
@@ -128,17 +136,25 @@ void display_controller::load_apps() {
       continue;
     }
 
-    apps.emplace_back(*descriptor, app_userptr);
+    loaded.emplace_back(file_path, std::make_pair(*descriptor, app_userptr));
     std::cout << "Loaded app: " << descriptor->name << " from " << file_path << std::endl;
   }
+
+  // The menu still follows the file name order, regardless of the app type
+  std::stable_sort(loaded.begin(), loaded.end(), [](const auto &a, const auto &b) {
+    return app_file_sort(a.first, b.first);
+  });
+  for (auto &[path, app] : loaded)
+    apps.push_back(app);
 }
 
 void display_controller::set_active_app(const std::optional<size_t> app_index) {
   assert(!app_index.has_value() || app_index.value() < apps.size());
   if (app_index == active_app_index)
     return;
-  if (active_app_index.has_value()) {
-    if (auto &[descriptor, userptr] = apps[active_app_index.value()]; descriptor.on_leave) {
+  // Clear the index first: on_leave may report a fatal error, which gets back here
+  if (const auto prev_index = std::exchange(active_app_index, std::nullopt); prev_index.has_value()) {
+    if (auto &[descriptor, userptr] = apps[prev_index.value()]; descriptor.on_leave) {
       descriptor.on_leave(userptr, this);
     }
   }
@@ -232,34 +248,29 @@ void display_controller::cancel_heartbeat_timer_callback(void *userptr) {
   timer_delete_ex_orig(timer_id);
 }
 
-void display_controller::manage_heartbeat_timer(const bool enable) {
-  if (enable) {
-    debugf("display_controller::manage_heartbeat_timer: requested to enable heartbeat timer\n");
-    if (!heartbeat_timer_helper.has_value()) {
-      debugf("display_controller::manage_heartbeat_timer: enabling heartbeat timer\n");
-      std::scoped_lock lock(timer_mutex);
-      heartbeat_timer_helper.emplace([this] { on_heartbeat_timer(); }, 0, true, 0);
+void display_controller::heartbeat_timer_callback(void *userptr) {
+  static_cast<display_controller *>(userptr)->on_heartbeat_timer();
+}
 
-      const uint32_t heartbeat_timer_id = timer_create_ex(FRAME_INTERVAL_MS,
-                                                          true,
-                                                          timer_helper::get_trampoline(),
-                                                          heartbeat_timer_helper->get_userptr());
-      heartbeat_timer_helper->set_timer_id(heartbeat_timer_id);
-    }
+void display_controller::manage_heartbeat_timer(const bool enable) {
+  if (enable == heartbeat_timer_id.has_value())
+    return;
+
+  if (enable) {
+    heartbeat_timer_id = timer_create_ex(FRAME_INTERVAL_MS, true, heartbeat_timer_callback, this);
   } else {
-    debugf("display_controller::manage_heartbeat_timer: requested to disable heartbeat timer\n");
-    if (heartbeat_timer_helper.has_value()) {
-      debugf("display_controller::manage_heartbeat_timer: disabling heartbeat timer\n");
-      timer_create_ex(0,
-                      false,
-                      cancel_heartbeat_timer_callback,
-                      reinterpret_cast<void *>(static_cast<uintptr_t>(heartbeat_timer_helper->get_timer_id())));
-      heartbeat_timer_helper = std::nullopt;
-    }
+    // OSA timers can't be deleted from their own callback, so do it from another one
+    timer_create_ex(0,
+                    false,
+                    cancel_heartbeat_timer_callback,
+                    reinterpret_cast<void *>(static_cast<uintptr_t>(*heartbeat_timer_id)));
+    heartbeat_timer_id.reset();
   }
+  debugf("display_controller: heartbeat timer %s\n", enable ? "enabled" : "disabled");
 }
 
 void display_controller::set_active(const bool active) {
+  std::scoped_lock lock(ui_mutex);
   if (active == is_active)
     return;
 
@@ -304,6 +315,7 @@ void display_controller::switch_to_small_screen_mode() {
 }
 
 void display_controller::on_keypress(const int button) {
+  std::scoped_lock lock(ui_mutex);
   if (current_wake_state == WAKE_STATE_SLEEP) {
     bump_wake_state();
     if (active_app_index.has_value()) {
@@ -329,18 +341,25 @@ void display_controller::goto_main_menu() {
 void display_controller::fatal_error(const char *message, const bool unload_app) {
   debugf("display_controller::fatal_error: message=\"%s\", unload_app=%d\n", message, unload_app);
   app_error_message = message;
-  const auto prev_active_index = active_app_index;
-  goto_main_menu();
-  if (unload_app && prev_active_index.has_value() && prev_active_index.value() != 0) {
-    if (auto &[descriptor, userptr] = apps[prev_active_index.value()]; descriptor.on_teardown) {
-      descriptor.on_teardown(userptr, this);
-    }
-    apps.erase(apps.begin() + static_cast<ptrdiff_t>(*prev_active_index));
+  if (unload_app && active_app_index.value_or(0) != 0) {
+    auto &[descriptor, userptr] = apps[*active_app_index];
+    // Apps without on_enter are hidden from the menu. Keep the entry, so that the other indices remain valid.
+    descriptor.on_enter = nullptr;
+    // The caller is most likely the app itself: wait for it to return before destroying it
+    if (const auto on_teardown = std::exchange(descriptor.on_teardown, nullptr))
+      schedule_timer([this, on_teardown, userptr = userptr] { on_teardown(userptr, this); }, 0);
   }
+  if (active_app_index == 0)
+    set_active_app(std::nullopt); // force re-entering the main menu to display the message
+  goto_main_menu();
 }
 
 void display_controller::on_heartbeat_timer() {
-  std::scoped_lock lock(timer_mutex);
+  // Never block here: the lock holder may be calling into the OSA timer API, which this thread serves. Missed ticks are
+  // recovered at the next one.
+  const std::unique_lock lock(ui_mutex, std::try_to_lock);
+  if (!lock.owns_lock() || !heartbeat_timer_id.has_value())
+    return;
   timer_debugf("display_controller::on_heartbeat_timer\n");
   const auto now = std::chrono::steady_clock::now();
 
@@ -385,7 +404,7 @@ void display_controller::on_heartbeat_timer() {
         auto &[descriptor, userptr] = apps[active_app_index.value()];
         if (descriptor.get_minimum_wake_state) {
           const wake_state_t app_min_wake_state = descriptor.get_minimum_wake_state(userptr, this);
-          if (app_min_wake_state < min_wake_state) {
+          if (app_min_wake_state > min_wake_state) {
             min_wake_state = app_min_wake_state;
           }
         }
@@ -407,7 +426,7 @@ void display_controller::on_heartbeat_timer() {
 }
 
 uint32_t display_controller::schedule_timer(std::function<void()> &&callback, uint32_t interval_ms, bool repeat) {
-  std::scoped_lock lock(timer_mutex);
+  std::scoped_lock lock(ui_mutex);
 
   uint32_t id = next_timer_id++;
   active_timers.emplace_back(std::move(callback), id, repeat, interval_ms);
@@ -425,7 +444,7 @@ uint32_t display_controller::schedule_timer(void (*callback)(void *userptr),
 }
 
 uint32_t display_controller::cancel_timer(const uint32_t timer_id) {
-  std::scoped_lock lock(timer_mutex);
+  std::scoped_lock lock(ui_mutex);
 
   for (auto &timer : active_timers) {
     if (timer.get_timer_id() == timer_id) {

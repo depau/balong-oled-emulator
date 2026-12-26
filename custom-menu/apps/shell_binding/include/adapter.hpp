@@ -9,7 +9,7 @@
 #include "apps/app_api.h"
 #include "apps/app_api.hpp"
 #include "debug.h"
-#include "subprocess.hpp"
+#include "ui/subprocess.hpp"
 #include "ui/screens/loading_screen.hpp"
 #include "ui/ui_session_app.hpp"
 

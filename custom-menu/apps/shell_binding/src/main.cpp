@@ -19,37 +19,7 @@ public:
       return nullptr;
     }
 
-    std::string script_name(app_path);
-    const size_t last_slash = script_name.find_last_of('/');
-    if (last_slash != std::string::npos) {
-      script_name = script_name.substr(last_slash + 1);
-    }
-
-    const size_t dot_sh = script_name.rfind(".sh");
-    if (dot_sh != std::string::npos)
-      script_name = script_name.substr(0, dot_sh);
-
-    // Trim [0-9]*- prefix
-    size_t prefix_end = 0;
-    while (prefix_end < script_name.size() && std::isdigit(script_name[prefix_end]))
-      prefix_end++;
-    if (prefix_end < script_name.size() && script_name[prefix_end] == '-')
-      script_name = script_name.substr(prefix_end + 1);
-
-    // Capitalize
-    script_name[0] = static_cast<char>(std::toupper(script_name[0]));
-
-    // Replace underscores with spaces
-    for (size_t i = 1; i < script_name.size(); i++) {
-      if (script_name[i] == '_')
-        script_name[i] = ' ';
-    }
-
-    // Fallback name
-    if (script_name.empty()) {
-      script_name = "[unnamed script]";
-    }
-
+    const std::string script_name = app_name_from_path(app_path);
     auto *adapter = new adapter_t(controller_api, script_name, app_path);
     *app_userptr = static_cast<void *>(adapter);
 

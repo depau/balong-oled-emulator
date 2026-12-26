@@ -8,6 +8,7 @@ extern "C" app_descriptor_t *register_main_menu_app(app_api_t controller_api, vo
 class main_menu_app {
   ui::ui_session session;
   ui::screens::menu_screen::actions_vector_t actions;
+  bool showing_error = false;
   ui::screens::menu_screen *menu_screen = nullptr;
 
 public:

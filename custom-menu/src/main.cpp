@@ -52,6 +52,14 @@ HIJACK void lcd_refresh_screen(const lcd_screen *screen) {
 }
 
 /*
+ * Wake up the original UI after ours is closed, restarting its backlight timer in case it already fired.
+ */
+static void restart_backlight_timer() {
+  const int button = screen_controller->is_small_screen() ? BUTTON_MENU : BUTTON_POWER;
+  notify_handler_async_real(SUBSYSTEM_GPIO, button, 0);
+}
+
+/*
  * The main hijacked handler function.
  */
 int notify_handler_async(int subsystemid, int action, int subaction) {
@@ -61,18 +69,14 @@ int notify_handler_async(int subsystemid, int action, int subaction) {
   if (subsystemid == SUBSYSTEM_GPIO) {
     if (action == BUTTON_LONGMENU) {
       screen_controller->set_active(!screen_controller->active());
-      // force restarting the LED brightness timer if already fired
-      if (!screen_controller->is_small_screen()) {
-        notify_handler_async_real(SUBSYSTEM_GPIO, BUTTON_POWER, 0);
-      } else {
-        notify_handler_async_real(SUBSYSTEM_GPIO, BUTTON_MENU, 0);
-      }
-
+      restart_backlight_timer();
       return 0;
     }
 
     if (screen_controller->active() && (action == BUTTON_MENU || action == BUTTON_POWER)) {
       screen_controller->on_keypress(action);
+      if (!screen_controller->active())
+        restart_backlight_timer();
       return 0;
     }
   }

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <cassert>
 #include <cstdint>
 #include <memory>
@@ -24,19 +25,46 @@ public:
   using actions_vector_t = std::vector<std::unique_ptr<actions::iaction>>;
 
 private:
+  actions_vector_t owned_actions;
   const actions_vector_t *actions;
   size_t active_entry = 0;
   const std::string title = "Menu";
 
-  static float get_entry_y_offset(const size_t entry_index, const size_t count_from_entry = 0) {
-    assert(entry_index >= count_from_entry);
-    float offset = 0.0f;
-    for (size_t i = count_from_entry; i < entry_index; i++) {
-      const auto [boundingBox, found] = Clay_GetElementData(CLAY_IDI("MenuEntry", static_cast<uint32_t>(i)));
-      assert(found);
-      offset += boundingBox.height;
+  // Results of the measuring pass
+  std::vector<float> entry_heights;
+  float viewport_height = 0;
+
+  // Scroll position within the active entry, for entries that are taller than the screen
+  float entry_scroll = 0;
+  bool entry_has_more = false;
+
+  /**
+   * Compute the scroll position that makes the active entry visible, sizing the page breaks so that they fill the
+   * remaining part of the page.
+   */
+  float update_scroll() {
+    float y = 0, page_top = 0, scroll = 0;
+    for (size_t i = 0; i < entry_heights.size(); i++) {
+      float &height = entry_heights[i];
+      const bool is_page_break = is_a<actions::page_break>((*actions)[i].get());
+      if (is_page_break)
+        height = std::max(0.0f, viewport_height - (y - page_top));
+
+      if (i == active_entry) {
+        const float overflow = height - viewport_height;
+        entry_scroll = std::clamp(entry_scroll, 0.0f, std::max(0.0f, overflow));
+        entry_has_more = entry_scroll < overflow;
+        if (overflow > 0)
+          scroll = y + entry_scroll;
+        else
+          scroll = std::max(page_top, y + height - viewport_height);
+      }
+
+      y += height;
+      if (is_page_break)
+        page_top = y;
     }
-    return offset;
+    return scroll;
   }
 
   void layout(display_controller_api &controller_api,
@@ -46,10 +74,10 @@ private:
               Clay_TextElementConfig &titleTextCfg,
               const Clay_BorderElementConfig &activeBorderCfg,
               const Clay_BorderElementConfig &disabledActiveBorderCfg,
-              const bool can_scroll_up = true) const {
+              const float scroll = 0) const {
     ROOT_ELEMENT(&controller_api, CLAY_TOP_TO_BOTTOM) {
       if (controller_api.get_screen_height() > 64) {
-        ui_add_header(&controller_api, title, &titleTextCfg, can_scroll_up, active_entry < actions->size() - 1);
+        ui_add_header(&controller_api, title, &titleTextCfg, scroll > 0, entry_has_more || active_entry + 1 < actions->size());
       }
 
       CLAY(CLAY_ID("ScrollLayout"), {
@@ -60,21 +88,13 @@ private:
         .clip = {
           .horizontal = false,
           .vertical = true,
-          .childOffset = Clay_GetScrollOffset()
+          .childOffset = { .x = 0, .y = -scroll }
         },
       }) {
         size_t index = 0;
-        size_t last_page_break_index = 0;
         for (const auto &action : *actions) {
           Clay_ElementDeclaration element_config;
-          Clay_ElementId element_id;
           Clay_TextElementConfig *text_config;
-
-          if (index == active_entry) {
-            element_id = CLAY_ID("ActiveMenuEntry");
-          } else {
-            element_id = CLAY_IDI("MenuEntry", static_cast<uint32_t>(index));
-          }
 
           if (index == active_entry && action->is_hoverable()) {
             element_config = {
@@ -100,20 +120,11 @@ private:
           }
 
           if (is_a<actions::page_break>(&*action)) {
-            const float y_offset = get_entry_y_offset(index, last_page_break_index + 1);
-            const Clay_ScrollContainerData scroll_info = Clay_GetScrollContainerData(CLAY_ID("ScrollLayout"));
-            assert(scroll_info.found);
-            const float scroll_container_height = scroll_info.scrollContainerDimensions.height;
-            if (y_offset < scroll_container_height) {
-              element_config.layout.sizing.height = CLAY_SIZING_FIXED(scroll_container_height - y_offset);
-            } else {
-              element_config.layout.sizing.height = CLAY_SIZING_FIXED(0);
-            }
-
-            last_page_break_index = index;
+            const float height = index < entry_heights.size() ? entry_heights[index] : 0;
+            element_config.layout.sizing.height = CLAY_SIZING_FIXED(height);
           }
 
-          CLAY(element_id, element_config) {
+          CLAY(CLAY_IDI("MenuEntry", static_cast<uint32_t>(index)), element_config) {
             CLAY_TEXT(to_clay_string(action->get_text()), text_config);
           }
           index++;
@@ -128,8 +139,6 @@ private:
   }
 
 public:
-  menu_screen() = default;
-
   /**
    * Construct a new menu screen with the given list of options
    *
@@ -138,6 +147,19 @@ public:
    */
   explicit menu_screen(const actions_vector_t &actions, const std::string &title = "Menu") :
     actions(&actions), title(title) {}
+
+  /**
+   * Construct a new menu screen that owns its options
+   *
+   * @param actions The menu entries to display
+   * @param title The title of the menu
+   */
+  explicit menu_screen(actions_vector_t &&actions, const std::string &title = "Menu") :
+    owned_actions(std::move(actions)), actions(&owned_actions), title(title) {}
+
+  // The object may point to itself
+  menu_screen(const menu_screen &) = delete;
+  menu_screen &operator=(const menu_screen &) = delete;
 
   void render(display_controller_api &controller_api) override {
     auto textCfg = (Clay_TextElementConfig) {
@@ -196,7 +218,8 @@ public:
                  0 },
     };
 
-    // Lay out once to compute scroll positions
+    // Lay out once to measure the entries. The measures are only available after the layout is complete.
+    entry_heights.clear();
     Clay_BeginLayout();
     layout(controller_api,
            textCfg,
@@ -205,39 +228,16 @@ public:
            titleTextCfg,
            activeBorderCfg,
            disabledActiveBorderCfg);
-
-    float last_page_break_y_offset = 0.0f;
-    for (ssize_t i = active_entry - 1; i >= 0; i--) {
-      if (is_a<actions::page_break>((*actions)[i].get())) {
-        last_page_break_y_offset = get_entry_y_offset(i + 1);
-        break;
-      }
-    }
-
-    const float active_entry_y_offset_from_top = get_entry_y_offset(active_entry);
-    const float active_entry_y_offset_from_page_break = active_entry_y_offset_from_top - last_page_break_y_offset;
-
-    const Clay_ScrollContainerData scroll_info = Clay_GetScrollContainerData(CLAY_ID("ScrollLayout"));
-    Clay_ElementData active_entry = Clay_GetElementData(CLAY_ID("ActiveMenuEntry"));
-    assert(scroll_info.found);
-    assert(active_entry.found);
-
-    bool can_scroll_up = false;
-    if (active_entry_y_offset_from_page_break + active_entry.boundingBox.height >
-        scroll_info.scrollContainerDimensions.height) {
-      scroll_info.scrollPosition->y = -static_cast<int>(active_entry_y_offset_from_page_break +
-                                                        last_page_break_y_offset + active_entry.boundingBox.height -
-                                                        scroll_info.scrollContainerDimensions.height + 1);
-      can_scroll_up = true;
-    } else {
-      scroll_info.scrollPosition->y = -static_cast<int>(last_page_break_y_offset);
-      can_scroll_up = last_page_break_y_offset > 0.0f;
-    }
     Clay_EndLayout();
+
+    viewport_height = Clay_GetElementData(CLAY_ID("ScrollLayout")).boundingBox.height;
+    for (size_t i = 0; i < actions->size(); i++)
+      entry_heights.push_back(
+        Clay_GetElementData(CLAY_IDI("MenuEntry", static_cast<uint32_t>(i))).boundingBox.height);
+    const float scroll = update_scroll();
 
     // Now lay out again with the correct scroll position
     Clay_BeginLayout();
-
     layout(controller_api,
            textCfg,
            activeTextCfg,
@@ -245,16 +245,20 @@ public:
            titleTextCfg,
            activeBorderCfg,
            disabledActiveBorderCfg,
-           can_scroll_up);
+           scroll);
     controller_api.clay_render(Clay_EndLayout());
-
-    active_entry = Clay_GetElementData(CLAY_ID("ActiveMenuEntry"));
-    assert(active_entry.found);
   }
 
   void handle_keypress(display_controller_api &controller_api, int button) override {
     switch (button) {
     case BUTTON_MENU: {
+      if (entry_has_more) {
+        // Page through the long entry before moving on, keeping some overlap
+        entry_scroll += viewport_height * 0.75f;
+        render(controller_api);
+        break;
+      }
+      entry_scroll = 0;
       const auto original_entry = active_entry;
       do {
         active_entry = (active_entry + 1) % actions->size();
@@ -278,6 +282,7 @@ public:
   void set_active_entry(const size_t entry_index) {
     assert(entry_index < actions->size());
     active_entry = entry_index;
+    entry_scroll = 0;
   }
 };
 } // namespace ui::screens

@@ -4,6 +4,7 @@
 #include <signal.h>
 #include <string>
 #include <time.h>
+#include <utility>
 #include <vector>
 
 namespace subprocess {
@@ -37,15 +38,6 @@ pid_t spawn(const std::vector<std::string> &argv,
 int read_pipe_nonblocking(int pipe_fd, std::string &out);
 
 /**
- * Blocking read from pipe_fd until EOF, appends all read bytes to out.
- *
- * @param pipe_fd The file descriptor of the pipe to read from
- * @param out The string to append the read data to
- * @return 0 on success, -1 on error (errno set)
- */
-int drain_pipe_blocking(int pipe_fd, std::string &out);
-
-/**
  * Check if the process with the given PID has exited without blocking.
  * If the process has exited, it reaps the process and sets the exit code in out_exit_code.
  *
@@ -56,7 +48,7 @@ int drain_pipe_blocking(int pipe_fd, std::string &out);
 int poll(pid_t pid, int *out_exit_code);
 
 /**
- * Send a signal to the process with the given PID.
+ * Send a signal to the process with the given PID, and to all the processes in its group.
  *
  * @param pid The PID of the process to send the signal to
  * @param signal The signal number to send
@@ -165,6 +157,13 @@ public:
       return empty_string;
     return captured_stdout;
   }
+
+  /**
+   * Take the stdout output that was captured since the last call, even if the process is still running.
+   *
+   * @return The captured stdout output
+   */
+  std::string take_stdout() { return std::exchange(captured_stdout, {}); }
 
   /**
    * Get the captured stderr output of the process.

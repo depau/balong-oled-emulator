@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <cctype>
 #include <deque>
 #include <functional>
 #include <optional>
@@ -150,7 +151,6 @@ struct display_controller_api {
 
   /**
    * Cancel a previously registered timer.
-   * Note: it doesn't appear to be possible to cancel a timer from within its own callback.
    *
    * @param timer_id The ID of the timer to cancel
    * @return 0 on success, non-zero on failure
@@ -336,7 +336,7 @@ private:
       return;
     auto *adapter = static_cast<Adapter *>(userptr);
     if constexpr (HasOnTeardown<adapter_t>)
-      adapter->teardown(controller_api);
+      adapter->on_teardown(controller_api);
     delete adapter;
   }
 
@@ -384,6 +384,29 @@ public:
   binding_app(binding_app &&other) noexcept { *this = std::move(other); }
 
 protected:
+  /**
+   * Get a readable app name from its file name, i.e. "10-my_app.sh" becomes "My app".
+   *
+   * @param app_path The path to the app file
+   * @return The app name
+   */
+  static std::string app_name_from_path(const std::string &app_path) {
+    std::string name = app_path.substr(app_path.find_last_of('/') + 1);
+    if (name.ends_with(file_ext))
+      name.erase(name.rfind(file_ext));
+
+    // Trim the [0-9]*- prefix, only used for sorting
+    const size_t prefix_end = name.find_first_not_of("0123456789");
+    if (prefix_end != std::string::npos && name[prefix_end] == '-')
+      name.erase(0, prefix_end + 1);
+
+    std::replace(name.begin(), name.end(), '_', ' ');
+    if (name.empty())
+      return "[unnamed script]";
+    name[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(name[0])));
+    return name;
+  }
+
   /**
    * Build an app descriptor with custom callbacks. You only need to use this if you need to override the default
    * callbacks provided by the adapter.

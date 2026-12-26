@@ -46,6 +46,12 @@ endfunction()
 option(APPS_SHELL_BINDING "Build Shell Binding App" ON)
 set(APPS_SHELL_BINDING_ORDER 0 CACHE STRING "Order of Shell Binding App in Menu")
 
+option(APPS_SIM_TOOLKIT "Build SIM Toolkit App" ON)
+set(APPS_SIM_TOOLKIT_ORDER 10 CACHE STRING "Order of SIM Toolkit App in Menu")
+
+option(APPS_LUA_BINDING "Build Lua Binding App" ON)
+set(APPS_LUA_BINDING_ORDER 0 CACHE STRING "Order of Lua Binding App in Menu")
+
 option(APPS_MATRIX "Build Matrix App" ON)
 set(APPS_MATRIX_ORDER 998 CACHE STRING "Order of Matrix App in Menu")
 
@@ -53,5 +59,37 @@ option(APPS_HELLO_WORLD "Build Hello World App" ON)
 set(APPS_HELLO_WORLD_ORDER 999 CACHE STRING "Order of Hello World App in Menu")
 
 custom_menu_add_app(APPS_SHELL_BINDING ${APPS_SHELL_BINDING_ORDER} shell_binding)
+custom_menu_add_app(APPS_SIM_TOOLKIT ${APPS_SIM_TOOLKIT_ORDER} sim_toolkit)
+custom_menu_add_app(APPS_LUA_BINDING ${APPS_LUA_BINDING_ORDER} lua_binding)
 custom_menu_add_app(APPS_MATRIX ${APPS_MATRIX_ORDER} matrix)
 custom_menu_add_app(APPS_HELLO_WORLD ${APPS_HELLO_WORLD_ORDER} hello_world)
+
+if (APPS_LUA_BINDING)
+    include(FetchContent)
+    FetchContent_Declare(lua
+            URL https://www.lua.org/ftp/lua-5.4.8.tar.gz
+            URL_HASH SHA256=4f18ddae154e793e46eeab727c59ef1c0c0c2b744e7b94219710d76f530629ae
+    )
+    FetchContent_MakeAvailable(lua) # only downloads it, since it doesn't use CMake
+
+    file(GLOB LUA_SOURCES "${lua_SOURCE_DIR}/src/*.c")
+    list(FILTER LUA_SOURCES EXCLUDE REGEX "/luac?\\.c$")
+    # When built as C++, Lua uses exceptions for errors, so the binding's destructors are always called
+    set_source_files_properties(${LUA_SOURCES} PROPERTIES LANGUAGE CXX)
+
+    add_library(lua_static STATIC ${LUA_SOURCES})
+    set_target_properties(lua_static PROPERTIES POSITION_INDEPENDENT_CODE ON CXX_VISIBILITY_PRESET hidden)
+    target_include_directories(lua_static PUBLIC "${lua_SOURCE_DIR}/src")
+    target_compile_definitions(lua_static PRIVATE LUA_USE_POSIX l_seeknum=long)
+    # Avoid functions that aren't available in old Android versions. CMake doesn't support macros with arguments as
+    # definitions.
+    target_compile_options(lua_static PRIVATE
+            "-Dlua_getlocaledecpoint()='.'"
+            "-Dl_fseek(f,o,w)=fseek(f,o,w)"
+            "-Dl_ftell(f)=ftell(f)"
+    )
+    target_link_libraries(lua_binding PRIVATE lua_static)
+
+    file(GLOB LUA_SCRIPTS CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/../scripts/*.lua")
+    install(FILES ${LUA_SCRIPTS} DESTINATION apps)
+endif ()

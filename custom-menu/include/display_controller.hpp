@@ -1,4 +1,5 @@
 #pragma once
+#include <algorithm>
 #include <chrono>
 #include <functional>
 #include <iostream>
@@ -68,10 +69,12 @@ class display_controller : display_controller_api {
   static constexpr uint32_t FRAME_FPS = 30;
   static constexpr uint32_t FRAME_INTERVAL_MS = 1000 / FRAME_FPS;
 
-  std::recursive_mutex timer_mutex;
+  // Serializes everything that touches apps, Clay or the timers. Key presses arrive on the notify thread, while the
+  // heartbeat runs on the OSA timer thread.
+  std::recursive_mutex ui_mutex;
   std::list<timer_helper> active_timers{};
   uint32_t next_timer_id = 1;
-  std::optional<timer_helper> heartbeat_timer_helper;
+  std::optional<uint32_t> heartbeat_timer_id;
 
   bool is_small_screen_mode = false;
   bool is_active = false;
@@ -91,6 +94,8 @@ class display_controller : display_controller_api {
   void send_msg(const uint32_t msg_type) const;
 
   void bump_wake_state();
+
+  static void heartbeat_timer_callback(void *userptr);
 
   static void cancel_heartbeat_timer_callback(void *userptr);
 
@@ -122,7 +127,8 @@ public:
   void clay_render(const Clay_RenderCommandArray &cmds);
 
   void draw_frame(const std::span<const uint16_t> &buf) {
-    std::copy(buf.begin(), buf.end(), secret_screen_buf);
+    const size_t max_size = secret_screen.buf_len / sizeof(uint16_t);
+    std::copy_n(buf.begin(), std::min(buf.size(), max_size), secret_screen_buf);
     lcd_refresh_screen(&secret_screen);
   }
 

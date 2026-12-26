@@ -10,6 +10,8 @@ namespace ui {
 class ui_session {
   display_controller_api *controller_api;
   std::vector<std::unique_ptr<screens::iscreen>> screen_stack;
+  // Screens are usually removed by their own callbacks: keep them alive until those return
+  std::vector<std::unique_ptr<screens::iscreen>> removed_screens;
   uint32_t tick_timer_id = 0;
   int fps = 0;
 
@@ -40,6 +42,7 @@ class ui_session {
       return;
 
     tick_timer_id = controller_api->schedule_timer(1000 / fps, true, [this] {
+      removed_screens.clear();
       tick(std::chrono::steady_clock::now());
       ensure_tick_timer();
     });
@@ -83,6 +86,7 @@ public:
    */
   void handle_keypress(const int button) {
     assert(controller_api != nullptr && "Controller API is null");
+    removed_screens.clear();
     if (!screen_stack.empty()) {
       screen_stack.back()->handle_keypress(*controller_api, button);
     }
@@ -122,6 +126,7 @@ public:
   T &push_screen(std::unique_ptr<T> screen) {
     T &result = push_screen_norender(std::move(screen));
     render();
+    ensure_tick_timer();
     return result;
   }
 
@@ -133,10 +138,8 @@ public:
   template<typename T>
   T &replace_screen_norender(std::unique_ptr<T> screen) {
     static_assert(sdk19compat::derived_from<T, screens::iscreen> == true);
-    if (!screen_stack.empty()) {
-      screen_stack.pop_back();
-    }
-    return push_screen(std::move(screen));
+    pop_screen_norender();
+    return push_screen_norender(std::move(screen));
   }
 
   /**
@@ -148,6 +151,7 @@ public:
   T &replace_screen(std::unique_ptr<T> screen) {
     T &result = replace_screen_norender(std::move(screen));
     render();
+    ensure_tick_timer();
     return result;
   }
 
@@ -155,8 +159,8 @@ public:
    * Pop the top screen from the stack.
    */
   void pop_screen_norender() {
-    assert(controller_api != nullptr && "Controller API is null");
     if (!screen_stack.empty()) {
+      removed_screens.push_back(std::move(screen_stack.back()));
       screen_stack.pop_back();
     }
   }

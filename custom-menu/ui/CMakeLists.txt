@@ -1,7 +1,9 @@
 add_library(ui SHARED
         src/clay.c
         src/image.cpp
+        src/at_client.cpp
         src/loading_screen.cpp
+        src/subprocess.cpp
 )
 target_include_directories(ui PRIVATE
         "${COMMON_INCLUDE_DIR}"
@@ -12,6 +14,7 @@ target_include_directories(ui PRIVATE
 )
 add_dependencies(ui
         generate_asset_headers
+        generate_font_headers
 )
 apply_common_settings(ui)
 

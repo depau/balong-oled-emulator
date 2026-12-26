@@ -112,10 +112,6 @@ static void *web_hookserver(void *nothing) {
   int fd, client;
   ssize_t rsize;
   char buf[BUFSIZE];
-  char subsystemname[32];
-  char libfunction[64];
-  char *c_token = NULL;
-  int reqtype = 1;
   void *ret;
   void *(*webfunc)(const char *function_name, int req_type_get_post, char *req_body, size_t req_size) = NULL;
 
@@ -126,43 +122,23 @@ static void *web_hookserver(void *nothing) {
     if ((client = accept(fd, NULL, NULL)) == -1) {
       continue;
     }
-    while ((rsize = read(client, buf, sizeof(buf) - 2)) > 0) {
+    // One request per connection
+    if ((rsize = read(client, buf, sizeof(buf) - 1)) > 0) {
       buf[rsize] = '\0';
       buf[strcspn(buf, "\r\n")] = '\0';
 
-      if ((c_token = strtok(buf, "|")) != NULL) {
-        strncpy(subsystemname, c_token, sizeof(subsystemname) - 1);
-        subsystemname[sizeof(subsystemname) - 1] = '\0';
-        if (!int_get_webhook(subsystemname)) {
-          close(client);
-          continue;
-        }
-        webfunc = int_get_webhook(subsystemname);
+      char *saveptr = NULL;
+      const char *subsystemname = strtok_r(buf, "|", &saveptr);
+      const char *libfunction = strtok_r(NULL, "|", &saveptr);
+      const char *reqtype = strtok_r(NULL, "|", &saveptr);
+      char *body = strtok_r(NULL, "", &saveptr); // the rest, which may contain the separator
 
-        if ((c_token = strtok(NULL, "|")) == NULL) {
-          close(client);
-          continue;
-        }
-        strncpy(libfunction, c_token, sizeof(libfunction) - 1);
-        libfunction[sizeof(libfunction) - 1] = '\0';
-
-        if ((c_token = strtok(NULL, "|")) == NULL) {
-          close(client);
-          continue;
-        }
-        reqtype = 1;
-        reqtype = atoi(c_token);
-
-        if ((c_token = strtok(NULL, "|")) == NULL) {
-          close(client);
-          continue;
-        }
-        ret = webfunc(libfunction, reqtype, c_token, strlen(c_token));
+      if (body && (webfunc = int_get_webhook(subsystemname))) {
+        ret = webfunc(libfunction, atoi(reqtype), body, strlen(body));
         if (ret) {
-          dprintf(client, "%s\n", ret);
+          dprintf(client, "%s\n", (const char *) ret);
           global_release_msg_real(ret);
         }
-        close(client);
       }
     }
     close(client);
@@ -216,8 +192,11 @@ ssize_t readlink(const char *pathname, char *buf, size_t bufsiz) {
     return ret;
   }
 
-  if (strcmp(buf, "/app/bin/sms.orig") == 0) {
-    strcpy(buf, "/app/bin/sms");
+  // readlink() doesn't terminate the string
+  static const char suffix[] = "/app/bin/sms.orig";
+  if ((size_t) ret == sizeof(suffix) - 1 && memcmp(buf, suffix, ret) == 0) {
+    ret -= strlen(".orig");
+    buf[ret] = '\0';
   }
 
   return ret;

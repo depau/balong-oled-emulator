@@ -2,7 +2,10 @@
 
 #include <SDL2/SDL.h>
 #include <SDL2/SDL_ttf.h>
+#include <array>
 #include <atomic>
+#include <memory>
+#include <mutex>
 #include <span>
 #include <thread>
 #include <vector>

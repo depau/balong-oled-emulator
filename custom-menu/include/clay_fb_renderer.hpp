@@ -35,6 +35,58 @@ struct Glyph {
   std::uint32_t bitmapOffset; // offset into Font::bitmap (bytes)
 };
 
+/**
+ * Pop the next UTF-8 code point from the string. Malformed bytes are returned as U+FFFD, one at a time.
+ */
+constexpr std::uint32_t next_codepoint(std::string_view &text) {
+  const auto lead = static_cast<std::uint8_t>(text.front());
+  text.remove_prefix(1);
+  if (lead < 0x80)
+    return lead;
+  const std::size_t extra = lead >= 0xF0 ? 3 : lead >= 0xE0 ? 2 : lead >= 0xC0 ? 1 : 0;
+  if (extra == 0 || text.size() < extra)
+    return 0xFFFD;
+  std::uint32_t codepoint = lead & (0x3F >> extra);
+  for (std::size_t i = 0; i < extra; ++i) {
+    const auto byte = static_cast<std::uint8_t>(text[i]);
+    if ((byte & 0xC0) != 0x80)
+      return 0xFFFD;
+    codepoint = (codepoint << 6) | (byte & 0x3F);
+  }
+  text.remove_prefix(extra);
+  return codepoint;
+}
+
+/**
+ * Map a code point to its position in the glyph table, which follows Windows-1252.
+ */
+constexpr std::uint8_t glyph_index(const std::uint32_t codepoint) {
+  if (codepoint < 0x80 || (codepoint >= 0xA0 && codepoint <= 0xFF))
+    return static_cast<std::uint8_t>(codepoint);
+  switch (codepoint) {
+  case 0x20AC: // euro sign
+    return 0x80;
+  case 0x2026: // ellipsis
+    return 0x85;
+  case 0x2018:
+    return 0x91;
+  case 0x2019:
+    return 0x92;
+  case 0x201C:
+    return 0x93;
+  case 0x201D:
+    return 0x94;
+  case 0x2022: // bullet
+    return 0x95;
+  case 0x2013:
+    return 0x96;
+  case 0x2014:
+    return 0x97;
+  default:
+    return '?';
+  }
+}
+
 struct BitmapFont {
   const char *name;
 
@@ -43,12 +95,11 @@ struct BitmapFont {
   std::int16_t descent; // negative
   std::int16_t lineGap;
 
-  const Glyph *glyphs; // 128 entries, ASCII 0–127
+  const Glyph *glyphs; // 256 entries, Windows-1252
   const std::uint8_t *bitmap; // 8bpp alpha
 
   [[nodiscard]] const Glyph &glyph(const std::uint32_t codepoint) const noexcept {
-    const std::uint32_t idx = (codepoint < 128) ? codepoint : static_cast<std::uint32_t>('?');
-    return glyphs[idx];
+    return glyphs[glyph_index(codepoint)];
   }
 
   struct TextMetrics {
@@ -56,21 +107,22 @@ struct BitmapFont {
     std::int32_t height;
   };
 
-  [[nodiscard]] TextMetrics measure(const std::string_view text) const noexcept {
+  [[nodiscard]] TextMetrics measure(std::string_view text) const noexcept {
     std::int32_t lineWidth = 0;
     std::int32_t maxWidth = 0;
     std::int32_t lines = 1;
 
     const std::int32_t lineHeight = ascent - descent;
 
-    for (const char ch : text) {
+    while (!text.empty()) {
+      const std::uint32_t ch = next_codepoint(text);
       if (ch == '\n') {
         maxWidth = std::max(maxWidth, lineWidth);
         lineWidth = 0;
         ++lines;
         continue;
       }
-      const Glyph &g = glyph(static_cast<std::uint8_t>(ch));
+      const Glyph &g = glyph(ch);
       lineWidth += g.advance;
     }
 
@@ -235,7 +287,7 @@ protected:
 
   void
   drawTextInternal(const IntRect &bb, const IntRect *clip, const BitmapFont &font, const Clay_TextRenderData &tdata) {
-    const std::string_view text{ tdata.stringContents.chars, static_cast<std::size_t>(tdata.stringContents.length) };
+    std::string_view text{ tdata.stringContents.chars, static_cast<std::size_t>(tdata.stringContents.length) };
 
     const int lineHeight = font.ascent - font.descent + font.lineGap;
 
@@ -258,14 +310,15 @@ protected:
     int cursorX = x;
     int cursorY = y;
 
-    for (const char ch : text) {
+    while (!text.empty()) {
+      const std::uint32_t ch = next_codepoint(text);
       if (ch == '\n') {
         cursorX = x;
         cursorY += lineHeight;
         continue;
       }
 
-      const Glyph &g = font.glyph(static_cast<std::uint8_t>(ch));
+      const Glyph &g = font.glyph(ch);
 
       const int gx = cursorX + g.bearingX;
       const int gy = cursorY - g.bearingY;

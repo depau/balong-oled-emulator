@@ -39,7 +39,7 @@ void shell_script_adapter::run_process(const std::optional<std::string> &arg) {
 
 void shell_script_adapter::add_deferred_items(std::vector<std::string> &deferred_items) {
   const bool is_radio_group = std::any_of(deferred_items.begin(), deferred_items.end(), [](const std::string &item) {
-    return item.starts_with("<") && item.find(">:", 6) != std::string::npos;
+    return item.starts_with("<") && item.find(">:") != std::string::npos;
   });
   for (const std::string &item : deferred_items) {
     const size_t sep_pos = item.find(':');
@@ -124,13 +124,11 @@ void shell_script_adapter::poll_process() {
     const int exit_code = *maybe_exit_code;
     debugf("shell_script_binding: script exited with code %d\n", exit_code);
 
+    controller_api->cancel_timer(poll_timer_id);
+    poll_timer_id = 0;
+
     if (exit_code != 0)
       return controller_api->fatal_error(std::string("Script failed with code ") + std::to_string(exit_code));
-
-      debugf("shell_script_binding: cancelling poll timer %u\n", poll_timer_id);
-      controller_api->cancel_timer(poll_timer_id);
-      poll_timer_id = 0;
-      debugf("shell_script_binding: timer cancelled\n");
 
     debugf("shell_script_binding: parsing actions from stdout\n");
     const size_t prev_action_count = actions.size();

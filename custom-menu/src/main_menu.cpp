@@ -5,6 +5,7 @@
 #include "main_menu.hpp"
 #include "symbols.h"
 #include "ui/actions/button.hpp"
+#include "ui/actions/label.hpp"
 
 _DECLARE_CPP_APP_INTERNAL(register_main_menu_app, main_menu_app_descriptor, "Main Menu", main_menu_app);
 
@@ -39,6 +40,18 @@ void main_menu_app::on_enter(const app_api_t controller_api) {
   auto &controller = static_cast<display_controller &>(*controller_api);
 
   load_app_actions(controller);
+
+  if (const auto message = std::exchange(controller.app_error_message, std::nullopt); message.has_value()) {
+    if (std::exchange(showing_error, true))
+      session.pop_screen_norender(); // replace the previous message
+    ui::screens::menu_screen::actions_vector_t error_actions;
+    error_actions.emplace_back(std::make_unique<ui::actions::button>(GLYPH_ARROW_BACK " Back", [this] {
+      showing_error = false;
+      session.pop_screen();
+    }));
+    error_actions.emplace_back(std::make_unique<ui::actions::label>(*message, true));
+    session.push_screen_norender(std::make_unique<ui::screens::menu_screen>(std::move(error_actions), "Error"));
+  }
   session.on_enter();
 }
 

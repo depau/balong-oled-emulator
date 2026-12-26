@@ -7,7 +7,7 @@
 #include <unistd.h>
 #include <vector>
 
-#include "subprocess.hpp"
+#include "ui/subprocess.hpp"
 
 using namespace subprocess::plumbing;
 
@@ -39,6 +39,15 @@ pid_t subprocess::plumbing::spawn(const std::vector<std::string> &argv,
 
   int saved_errno = 0;
 
+  const bool capture_stderr = out_stderr_fd != nullptr && out_stderr_fd != out_stdout_fd;
+
+  // Build argv for execvp. Allocating memory after the fork is not safe in a multi-threaded process.
+  std::vector<char *> cargv;
+  cargv.reserve(argv.size() + 1);
+  for (const std::string &arg : argv)
+    cargv.push_back(const_cast<char *>(arg.c_str()));
+  cargv.push_back(nullptr);
+
   {
     if (out_stdout_fd != nullptr) {
       if (::pipe(p_stdout.fds) != 0) {
@@ -49,7 +58,7 @@ pid_t subprocess::plumbing::spawn(const std::vector<std::string> &argv,
       (void) ::fcntl(p_stdout.read_fd, F_SETFD, (::fcntl(p_stdout.read_fd, F_GETFD, 0) | FD_CLOEXEC));
       (void) ::fcntl(p_stdout.write_fd, F_SETFD, (::fcntl(p_stdout.write_fd, F_GETFD, 0) | FD_CLOEXEC));
     }
-    if (out_stderr_fd != nullptr && out_stderr_fd != out_stdout_fd) {
+    if (capture_stderr) {
       if (::pipe(p_stderr.fds) != 0) {
         saved_errno = errno;
         goto fail_exit;
@@ -85,6 +94,9 @@ pid_t subprocess::plumbing::spawn(const std::vector<std::string> &argv,
 
     // Child
     if (pid == 0) {
+      // Have a separate process group, so that we can also kill the children of shell scripts
+      (void) ::setpgid(0, 0);
+
       // stdin
       if (::dup2(p_stdin.read_fd, STDIN_FILENO) < 0)
         _exit(127);
@@ -94,7 +106,8 @@ pid_t subprocess::plumbing::spawn(const std::vector<std::string> &argv,
         _exit(127);
 
       // stderr
-      if (out_stderr_fd != nullptr && ::dup2(p_stderr.write_fd, STDERR_FILENO) < 0)
+      if (out_stderr_fd != nullptr &&
+          ::dup2(capture_stderr ? p_stderr.write_fd : p_stdout.write_fd, STDERR_FILENO) < 0)
         _exit(127);
 
       // Close fds not needed in child
@@ -102,7 +115,7 @@ pid_t subprocess::plumbing::spawn(const std::vector<std::string> &argv,
         for (const int fd : p_stdout.fds)
           if (fd >= 0)
             ::close(fd);
-      if (out_stderr_fd != nullptr && out_stderr_fd != out_stdout_fd)
+      if (capture_stderr)
         for (const int fd : p_stderr.fds)
           if (fd >= 0)
             ::close(fd);
@@ -111,24 +124,21 @@ pid_t subprocess::plumbing::spawn(const std::vector<std::string> &argv,
           if (fd >= 0)
             ::close(fd);
 
-      // Build argv for execvp
-      std::vector<char *> cargv;
-      cargv.reserve(argv.size() + 1);
-      for (size_t i = 0; i < argv.size(); ++i) {
-        cargv.push_back(const_cast<char *>(argv[i].c_str()));
-      }
-      cargv.push_back(nullptr);
+      // The oled process runs as an unprivileged user, but the custom menu makes sure that it can get root back.
+      // Scripts expect to be root. This has no effect in the emulator.
+      (void) !::setgid(0);
+      (void) !::setuid(0);
 
       ::execvp(cargv[0], cargv.data());
       _exit(127);
     }
 
     // Parent
-    if (out_stdin_fd != nullptr && p_stdin.read_fd >= 0)
-      ::close(p_stdin.read_fd); // close read end
+    (void) ::setpgid(pid, pid); // also here, whoever comes first
+    ::close(p_stdin.read_fd); // close read end, or /dev/null
     if (out_stdout_fd != nullptr)
       ::close(p_stdout.write_fd); // close write end
-    if (out_stderr_fd != nullptr && out_stderr_fd != out_stdout_fd)
+    if (capture_stderr)
       ::close(p_stderr.write_fd); // close write end
 
     // Set nonblocking read end.
@@ -136,7 +146,7 @@ pid_t subprocess::plumbing::spawn(const std::vector<std::string> &argv,
     if (flags >= 0)
       (void) ::fcntl(p_stdout.read_fd, F_SETFL, flags | O_NONBLOCK);
 
-    if (out_stderr_fd != nullptr && out_stderr_fd != out_stdout_fd) {
+    if (capture_stderr) {
       const int err_flags = ::fcntl(p_stderr.read_fd, F_GETFL, 0);
       if (err_flags >= 0)
         (void) ::fcntl(p_stderr.read_fd, F_SETFL, err_flags | O_NONBLOCK);
@@ -144,7 +154,7 @@ pid_t subprocess::plumbing::spawn(const std::vector<std::string> &argv,
 
     if (out_stdout_fd != nullptr)
       *out_stdout_fd = p_stdout.read_fd;
-    if (out_stderr_fd != nullptr)
+    if (capture_stderr)
       *out_stderr_fd = p_stderr.read_fd;
     if (out_stdin_fd != nullptr)
       *out_stdin_fd = p_stdin.write_fd;
@@ -157,14 +167,13 @@ fail_exit:
     for (const int fd : p_stdout.fds)
       if (fd >= 0)
         ::close(fd);
-  if (out_stderr_fd != nullptr && out_stderr_fd != out_stdout_fd)
+  if (capture_stderr)
     for (const int fd : p_stderr.fds)
       if (fd >= 0)
         ::close(fd);
-  if (out_stdin_fd != nullptr)
-    for (const int fd : p_stdin.fds)
-      if (fd >= 0)
-        ::close(fd);
+  for (const int fd : p_stdin.fds)
+    if (fd >= 0)
+      ::close(fd);
   errno = saved_errno;
   return -1;
 }
@@ -191,31 +200,6 @@ int subprocess::plumbing::read_pipe_nonblocking(const int pipe_fd, std::string &
       return read_any ? 1 : 0;
     if (errno == EAGAIN || errno == EWOULDBLOCK)
       return read_any ? 1 : 0;
-    return -1;
-  }
-}
-
-int subprocess::plumbing::drain_pipe_blocking(const int pipe_fd, std::string &out) {
-  if (pipe_fd < 0) {
-    errno = EINVAL;
-    return -1;
-  }
-
-  const int flags = ::fcntl(pipe_fd, F_GETFL, 0);
-  if (flags >= 0)
-    (void) ::fcntl(pipe_fd, F_SETFL, flags & ~O_NONBLOCK);
-
-  char buf[4096];
-  for (;;) {
-    ssize_t n = ::read(pipe_fd, buf, sizeof(buf));
-    if (n > 0) {
-      out.append(buf, static_cast<size_t>(n));
-      continue;
-    }
-    if (n == 0)
-      return 0; // EOF
-    if (errno == EINTR)
-      continue;
     return -1;
   }
 }
@@ -254,17 +238,11 @@ int subprocess::plumbing::send_signal(const pid_t pid, const int signal) {
   if (pid <= 0) {
     return EINVAL;
   }
-  return (::kill(pid, signal) == 0) ? 0 : errno;
+  return (::kill(-pid, signal) == 0) ? 0 : errno;
 }
 
 subprocess::process::~process() {
-  if (pid > 0 && !exit_code.has_value()) {
-    const auto res = this->kill();
-    if (res.has_value() && *res == 0) {
-      // Reap the process
-      (void) ::waitpid(this->pid, nullptr, 0);
-    }
-  }
+  (void) this->kill();
 }
 
 std::optional<int> subprocess::process::run(const std::vector<std::string> &argv,
@@ -315,13 +293,13 @@ bool subprocess::process::is_alive() {
   // Process has exited
   exit_code = code;
   pid = -1;
-  // Drain pipes
+  // Read what's left in the pipes. Don't wait for EOF: background children may keep them open for much longer.
   if (stdout_fd >= 0) {
-    (void) drain_pipe_blocking(stdout_fd, captured_stdout);
+    (void) read_pipe_nonblocking(stdout_fd, captured_stdout);
     ::close(stdout_fd);
   }
   if (stderr_fd >= 0) {
-    (void) drain_pipe_blocking(stderr_fd, captured_stderr);
+    (void) read_pipe_nonblocking(stderr_fd, captured_stderr);
     ::close(stderr_fd);
   }
   if (stdin_fd >= 0) {

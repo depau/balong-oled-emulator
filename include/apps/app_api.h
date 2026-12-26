@@ -2,8 +2,11 @@
 #define APP_API_H
 
 #ifdef __cplusplus
+#include <cstddef>
 #include <cstdint>
 #else
+#include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #endif
 
@@ -17,7 +20,7 @@
 #define REGISTER_APP_FN register_app
 #define APP_DESCRIPTOR app_descriptor
 #define REGISTER_APP_FN_NAME STRINGIFY(REGISTER_APP_FN)
-#define APP_DESCRIPTOR_NAME STRINGIFY(APP_DESCRIPTOR_NAME)
+#define APP_DESCRIPTOR_NAME STRINGIFY(APP_DESCRIPTOR)
 
 #define EXPORT __attribute__((visibility("default"), noinline))
 
@@ -222,7 +225,7 @@ EXPORT uint16_t app_api_get_font(c_app_api_t controller_api, const char *font_na
  * @param controller_api The controller API object
  * @param cmds The Clay rendering commands
  */
-EXPORT void app_api_clay_render(app_api_t controller_api, const Clay_RenderCommandArray *cmds);
+EXPORT void app_api_clay_render(app_api_t controller_api, const struct Clay_RenderCommandArray *cmds);
 
 /**
  * Draw a raw frame buffer to the screen
@@ -284,7 +287,6 @@ EXPORT uint32_t app_api_schedule_timer(app_api_t controller_api,
 
 /**
  * Cancel a previously registered timer
- * Note: it doesn't appear to be possible to cancel a timer from within its own callback.
  *
  * @param controller_api The controller API object
  * @param timer_id The ID of the timer to cancel
@@ -304,7 +306,7 @@ EXPORT uint32_t app_api_cancel_timer(app_api_t controller_api, uint32_t timer_id
 EXPORT measure_text_result_t app_api_clay_measure_text(app_api_t controller_api,
                                                        const char *text,
                                                        size_t length,
-                                                       Clay_TextElementConfig *config);
+                                                       struct Clay_TextElementConfig *config);
 
 #ifdef __cplusplus
 }

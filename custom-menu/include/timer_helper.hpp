@@ -12,11 +12,6 @@ class timer_helper {
   std::chrono::steady_clock::time_point expiration{};
   bool marked_for_deletion = false;
 
-  static void trampoline(void *userptr) {
-    auto *this_ptr = static_cast<const timer_helper *>(userptr);
-    (*this_ptr)();
-  }
-
 public:
   timer_helper() = default;
 
@@ -50,7 +45,6 @@ public:
     }
   }
 
-  void set_timer_id(const uint32_t id) { timer_id = id; }
   [[nodiscard]] uint32_t get_timer_id() const { return timer_id; }
 
   [[nodiscard]] bool is_repeat() const { return repeat; }
@@ -64,8 +58,4 @@ public:
   void mark_for_deletion() { marked_for_deletion = true; }
 
   [[nodiscard]] bool is_marked_for_deletion() const { return marked_for_deletion; }
-
-  static void (*get_trampoline())(void *) { return &trampoline; }
-
-  [[nodiscard]] void *get_userptr() const { return const_cast<timer_helper *>(this); }
 };

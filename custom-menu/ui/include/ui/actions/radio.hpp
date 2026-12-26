@@ -34,7 +34,7 @@ private:
   std::string key = "";
   bool enabled = false;
   size_t self_index = -1;
-  group *radio_group;
+  group *radio_group = nullptr;
 
 public:
   radio() = default;
@@ -44,12 +44,16 @@ public:
     self_index = radio_group.add_to_group(*this);
   }
 
-  ~radio() override { radio_group->remove_from_group(self_index); }
+  ~radio() override {
+    if (radio_group)
+      radio_group->remove_from_group(self_index);
+  }
 
   // Allow move
   radio &operator=(radio &&other) noexcept {
     if (this != &other) {
       text = std::move(other.text);
+      key = std::move(other.key);
       enabled = other.enabled;
       radio_group = other.radio_group;
       self_index = other.self_index;
@@ -83,7 +87,7 @@ public:
    *
    * @return True if the radio button is checked, false otherwise.
    */
-  bool is_checked() const { return &radio_group->get_selected_radio() == this; }
+  bool is_checked() const { return radio_group && radio_group->selected_index == self_index; }
 
   /**
    * Get the key of the radio button.

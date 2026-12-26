@@ -64,9 +64,9 @@ int main(int argc, char *argv[]) {
 
   fd = open_socket(SOCK_NAME);
   dprintf(fd, "%s|%s|%s|%s\n", argv[1], argv[2], argv[3], argv[4]);
-  rsize = read(fd, buf, sizeof(buf) - 2);
-  buf[rsize] = '\0';
-  puts(buf);
+  // Responses are often larger than the buffer
+  while ((rsize = read(fd, buf, sizeof(buf))) > 0)
+    fwrite(buf, 1, rsize, stdout);
   close(fd);
 
   return 0;

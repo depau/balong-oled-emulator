@@ -33,6 +33,7 @@ target_link_options(balong_custom_menu PRIVATE "-Wl,--exclude-libs,ALL")
 target_compile_definitions(balong_custom_menu PRIVATE INSTALL_PREFIX=\"${CMAKE_INSTALL_PREFIX}\")
 apply_common_settings(balong_custom_menu)
 add_dependencies(
+        balong_custom_menu
         generate_asset_headers
         generate_font_headers
 )

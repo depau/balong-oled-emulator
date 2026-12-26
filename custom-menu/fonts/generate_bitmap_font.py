@@ -4,11 +4,14 @@ import argparse
 import subprocess
 import warnings
 from collections import defaultdict
-from email.policy import default
 from pathlib import Path
 
 import yaml
 from PIL import Image, ImageDraw, ImageFont
+
+
+# One glyph per Windows-1252 code; codes < 32 are used for symbols
+GLYPH_COUNT = 256
 
 
 def main():
@@ -117,7 +120,7 @@ def main():
             "bitmap": bytes(bmp),
         }
 
-    for code in range(128):
+    for code in range(GLYPH_COUNT):
         if code in overrides_map:
             ov = overrides_map[code]
             ch = chr(ov["replacement"])
@@ -130,8 +133,9 @@ def main():
             ch = rep_char
             g = render_char(ch)
         else:
-            ch = chr(code)
-            g = render_char(ch)
+            # Undefined Windows-1252 codes become U+FFFD
+            ch = bytes([code]).decode("cp1252", errors="replace")
+            g = render_char(rep_char if ch == "\ufffd" else ch)
 
         key = (
             g["width"],
@@ -186,7 +190,7 @@ def main():
         f.write("};\n\n")
 
         # Glyphs
-        f.write(f"inline constexpr Glyph {var_base}_glyphs[128] = {{\n")
+        f.write(f"inline constexpr Glyph {var_base}_glyphs[{GLYPH_COUNT}] = {{\n")
         f.write("  // clang-format off\n")
         for g in glyphs:
             f.write("  { ")
@@ -217,9 +221,8 @@ def main():
 
     if args.preview:
         # Create a preview image
-        # Grid layout: 16 columns (128 chars / 16 = 8 rows)
         cols = 16
-        rows = 8
+        rows = GLYPH_COUNT // cols
         cell_width = args.size * 2
         cell_height = args.size * 2
         img_width = cols * cell_width
@@ -232,7 +235,7 @@ def main():
         # We put the baseline somewhat below the center to accommodate descenders
         baseline_y = int(cell_height * 0.7)
 
-        for code in range(128):
+        for code in range(GLYPH_COUNT):
             g = glyphs[code]
             row = code // cols
             col = code % cols
